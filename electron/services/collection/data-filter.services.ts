@@ -2,6 +2,7 @@ import request from '../../utils/request.js'
 import { Task } from './type.js'
 import dayjs from 'dayjs'
 import { SysTemUtils } from '../../utils/system.js'
+import { BaseDataRequestError } from './collection-errors.services.js'
 export class DataProcessService {
   private data: Map<string, any> = new Map()
   constructor() { }
@@ -19,8 +20,9 @@ export class DataProcessService {
       }
     }
 
+    let res: any
     try {
-      const res = await request({
+      res = await request({
         url: '/api/goods/hotSales/getOzonSaleDataByIds',
         method: 'post',
         signal,
@@ -29,36 +31,36 @@ export class DataProcessService {
           v: 5,
         },
       })
-
-      signal?.throwIfAborted()
-      if (res.data) {
-        res.data
-          .map((item: any) => ({ ...item, ...item.data }))
-          .forEach((item: any) => {
-            item.nullableCreateDate = dayjs(item.nullableCreateDate).format('YYYY-MM-DD')
-            item.releaseDate = dayjs().diff(dayjs(item.nullableCreateDate), 'day')
-            item.commissionRfbs = `<=1500卢布：${item.rfbs_small || 0}% 1501~5000卢布: ${item.rfbs || 0}% >5000卢布：${item.rfbs_large || 0}%`
-            item.commissionFbp = `<=1500卢布：${item.fbp_small || 0}% 1501~5000卢布: ${item.fbp || 0}% >5000卢布：${item.fbp_large || 0}%`
-            item.discount = typeof item.discount === 'number' ? item?.discount?.toFixed(2) : item.discount
-            if (item.accessibility) item.accessibility = item.accessibility * 100
-            if (item.brand) item.brand = item.brand?.includes('без бренда') ? '' : item.brand
-            item.clickRate = (((item.qtyViewPdp || 0) / (item.views || 1)) * 100)?.toFixed(2)
-            if (item.goods_id) this.data.set(item.goods_id, item)
-          })
-      }
-
-      const mergeData = data.map((item) => {
-        const obj = this.data.get(item.id)
-        if (obj) {
-          return { ...item, ...obj, productId: item.id }
-        }
-        return { ...item, productId: item.id }
-      })
-      return mergeData
     } catch (error) {
       signal?.throwIfAborted()
-      throw new Error('获取基础数据失败')
+      throw new BaseDataRequestError(error)
     }
+
+    signal?.throwIfAborted()
+    if (res.data) {
+      res.data
+        .map((item: any) => ({ ...item, ...item.data }))
+        .forEach((item: any) => {
+          item.nullableCreateDate = dayjs(item.nullableCreateDate).format('YYYY-MM-DD')
+          item.releaseDate = dayjs().diff(dayjs(item.nullableCreateDate), 'day')
+          item.commissionRfbs = `<=1500卢布：${item.rfbs_small || 0}% 1501~5000卢布: ${item.rfbs || 0}% >5000卢布：${item.rfbs_large || 0}%`
+          item.commissionFbp = `<=1500卢布：${item.fbp_small || 0}% 1501~5000卢布: ${item.fbp || 0}% >5000卢布：${item.fbp_large || 0}%`
+          item.discount = typeof item.discount === 'number' ? item?.discount?.toFixed(2) : item.discount
+          if (item.accessibility) item.accessibility = item.accessibility * 100
+          if (item.brand) item.brand = item.brand?.includes('без бренда') ? '' : item.brand
+          item.clickRate = (((item.qtyViewPdp || 0) / (item.views || 1)) * 100)?.toFixed(2)
+          if (item.goods_id) this.data.set(item.goods_id, item)
+        })
+    }
+
+    const mergeData = data.map((item) => {
+      const obj = this.data.get(item.id)
+      if (obj) {
+        return { ...item, ...obj, productId: item.id }
+      }
+      return { ...item, productId: item.id }
+    })
+    return mergeData
   }
 
   /**

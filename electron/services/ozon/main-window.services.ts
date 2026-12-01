@@ -4,11 +4,13 @@ import type { VerificationState } from './request-window.services.js'
 import { acquireOzonRequests } from './shared-request.services.js'
 import log from '../../log/business.js'
 import { TaskScope } from '../common/task-scope.services.js'
+import { session } from 'electron'
 
 /** 采集与巡查的业务窗口只读取页面；接口统一交给共享请求窗口。 */
 export class OzonWindowService extends BrowserWindowService {
   private readonly requests = new Map<string, ReturnType<typeof acquireOzonRequests>>()
   private readonly slider = new SliderVerificationService()
+  private disposed = false
 
   constructor(onClosed: () => void, private readonly onVerification?: (state: VerificationState) => void) {
     super(onClosed)
@@ -29,13 +31,15 @@ export class OzonWindowService extends BrowserWindowService {
 
   async getSellingData(url: string, signal?: AbortSignal) {
     signal?.throwIfAborted()
-    if (!this.browserWindow || this.browserWindow.isDestroyed()) throw new Error('OZON 任务窗口已关闭')
+    if (this.disposed) throw new Error('OZON 任务请求已释放')
+    const wc = this.browserWindow && !this.browserWindow.isDestroyed() ? this.browserWindow.webContents : undefined
     const origin = new URL(url).origin
     let requests = this.requests.get(origin)
     if (!requests) {
-      const pageUrl = this.browserWindow.webContents.getURL()
-      const entry = new URL(pageUrl).origin === origin ? pageUrl : origin + '/'
-      requests = acquireOzonRequests(this.browserWindow.webContents.session, entry, state => {
+      const pageUrl = wc?.getURL()
+      const entry = pageUrl && new URL(pageUrl).origin === origin ? pageUrl : origin + '/'
+      // 类目模式没有业务窗口，仍与默认 Session 下的采集/巡查共用同一委托窗口。
+      requests = acquireOzonRequests(wc?.session ?? session.defaultSession, entry, state => {
         this.onVerification?.(state)
       })
       this.requests.set(origin, requests)
@@ -48,6 +52,7 @@ export class OzonWindowService extends BrowserWindowService {
   }
 
   override destroy() {
+    this.disposed = true
     for (const requests of this.requests.values()) requests.release()
     this.requests.clear()
     super.destroy()

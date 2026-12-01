@@ -47,7 +47,7 @@ class FakeWindow extends EventEmitter {
   }
   destroy() { if (!this.destroyed) { this.destroyed = true; this.emit('closed') } }
 }
-;(globalThis as any).__requestElectron = { BrowserWindow: FakeWindow, app: { isPackaged: false } }
+;(globalThis as any).__requestElectron = { BrowserWindow: FakeWindow, app: { isPackaged: false }, session: { defaultSession } }
 const hooks = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === 'electron') return { url: 'test:request-electron', shortCircuit: true }
@@ -55,7 +55,7 @@ const hooks = registerHooks({
     return next(specifier, context)
   },
   load(url, context, next) {
-    if (url === 'test:request-electron') return { format: 'module', shortCircuit: true, source: 'export const { BrowserWindow, app } = globalThis.__requestElectron;' }
+    if (url === 'test:request-electron') return { format: 'module', shortCircuit: true, source: 'export const { BrowserWindow, app, session } = globalThis.__requestElectron;' }
     if (url === 'test:request-log') return { format: 'module', shortCircuit: true, source: 'export default { info() {}, warn() {}, error() {} };' }
     return next(url, context)
   },
@@ -430,6 +430,82 @@ test('business window delegates both API methods and stays on its original page'
     assert.equal(business.urls.length, 0)
     assert.ok(requests[1]!.includes('123'))
   } finally { main.destroy() }
+  assert.ok(FakeWindow.instances.every(win => win.destroyed))
+})
+
+test('category tasks without business windows share the default Session request window with inspection', async () => {
+  const f = fixture()
+  class Category extends MainWindowService {
+    protected override createBrowserWindow(): never { assert.fail('category business window must not be created') }
+  }
+  class Inspection extends InspectionWindowService { open() { return this.createBrowserWindow() } }
+  const states: any[] = []
+  const first = new Category(() => {}, state => states.push(state)), second = new Category(() => {})
+  const inspection = new Inspection(() => {})
+  const business = inspection.open()
+  try {
+    await Promise.all([first.getDataByApi('123'), second.getSellingData(api), inspection.getSellingData(api + '?inspection')])
+    assert.equal(FakeWindow.instances.length, 2)
+    const shared = FakeWindow.instances.find(win => win !== business)!
+    assert.equal(shared.contents.session, defaultSession)
+    assert.deepEqual(shared.urls, ['https://www.ozon.ru/'])
+    assert.equal(requests.length, 3)
+    assert.ok(requests.some(url => url.includes('123')))
+    assert.deepEqual(states, [{ phase: 'ready' }])
+    first.destroy()
+    second.destroy()
+    assert.equal(shared.destroyed, false)
+    await assert.rejects(first.getDataByApi('456'), /任务请求已释放/)
+    assert.equal(requests.length, 3)
+    inspection.destroy()
+    assert.equal(shared.destroyed, true)
+  } finally { first.destroy(); second.destroy(); inspection.destroy(); f.worker.destroy() }
+})
+
+test('cancelling a category request during shared initialization preserves the other category task', async () => {
+  const f = fixture(), entered = Promise.withResolvers<void>()
+  const first = new MainWindowService(() => {}), second = new MainWindowService(() => {})
+  const controller = new AbortController()
+  onLoad = () => { entered.resolve(); return false }
+  const cancelled = first.getDataByApi('123', controller.signal)
+  const rejected = assert.rejects(cancelled, /cancel category/)
+  const pending = second.getDataByApi('456')
+  try {
+    await entered.promise
+    assert.equal(FakeWindow.instances.length, 1)
+    const shared = FakeWindow.instances[0]!
+    controller.abort(new Error('cancel category'))
+    await rejected
+    first.destroy()
+    assert.equal(shared.destroyed, false)
+    shared.contents.emit('dom-ready')
+    await pending
+    assert.equal(requests.length, 1)
+    assert.ok(requests[0]!.includes('456'))
+    second.destroy()
+    assert.equal(shared.destroyed, true)
+  } finally {
+    first.destroy(); second.destroy(); f.worker.destroy()
+    await Promise.allSettled([cancelled, pending])
+  }
+})
+
+test('category API-only requests recover from 403 inside the shared window', async () => {
+  const f = fixture()
+  const states: any[] = []
+  const category = new MainWindowService(() => {}, state => states.push(state))
+  let probes = 0
+  respond = () => ++probes === 1 ? forbidden() : good()
+  try {
+    assert.equal((await category.getDataByApi('123')).success, true)
+    assert.equal(FakeWindow.instances.length, 2)
+    assert.ok(FakeWindow.instances.every(win => win.options.webPreferences.session === defaultSession))
+    assert.ok(FakeWindow.instances[0]!.destroyed)
+    assert.ok(states.some(state => state.phase === 'verifying'))
+    assert.equal(states.at(-1).phase, 'ready')
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0], requests[1])
+  } finally { category.destroy(); f.worker.destroy() }
   assert.ok(FakeWindow.instances.every(win => win.destroyed))
 })
 

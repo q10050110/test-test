@@ -56,7 +56,7 @@ const hooks = registerHooks({
       return {
         format: 'module',
         shortCircuit: true,
-        source: 'export const { BrowserWindow, ipcMain } = globalThis.__collectionElectron; export const app = { isPackaged: false };',
+        source: 'export const { BrowserWindow, ipcMain } = globalThis.__collectionElectron; export const app = { isPackaged: false }; export const session = { defaultSession: {} };',
       }
     if (url === 'test:log')
       return {
@@ -156,7 +156,7 @@ test('inspection page-check rejection closes its inherited window', async () => 
   assert.equal(win.destroyed, true)
 })
 
-test('collection awaits verification on startup even when no HTML will be read', async () => {
+test('page collection window awaits verification before its creation resolves', async () => {
   const service = new MainWindowService(() => {})
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   service.checkPage = async () => { entered.resolve(); await release.promise }

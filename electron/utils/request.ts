@@ -10,7 +10,7 @@ let isTokenFailure = false
 const request = axios.create({
   baseURL:
     SysTemUtils.getEnv() === 'development'
-      ? 'https://test-plus.shopbang.cn'
+      ? 'https://plus.shopbang.cn'
       : 'https://plus.shopbang.cn',
   timeout: 10000,
 })

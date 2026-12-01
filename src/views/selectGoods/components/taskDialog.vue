@@ -714,10 +714,8 @@ defineExpose({
           <section>
             <h3 class="section-title">
               <span>自动上架</span>
-              <a-tooltip
-                title="开启后，任务结束后将自动上架所有符合条件的商品； 上架时会消耗上品帮erp的上架额度"
-              >
-                <img src="@/assets/view/vip-logo.png" class="info-icon" />
+              <a-tooltip title="开启后，任务结束后将自动上架所有符合条件的商品">
+                <QuestionCircleOutlined class="info-icon" />
               </a-tooltip>
               <a-switch
                 :checked="formData.isUseAutoUpGoods"
@@ -725,6 +723,9 @@ defineExpose({
                 class="ml-10"
                 @change="autoUpHandle"
               />
+              <a-tooltip title="自动上架为上品帮erp会员专属功能，上架时会消耗上品帮erp的上架额度">
+                <img src="@/assets/view/vip-logo.png" class="info-icon" />
+              </a-tooltip>
             </h3>
             <div class="form-section">
               <div class="mb-15">

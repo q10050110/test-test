@@ -18,6 +18,7 @@ import type { Task } from '../../electron/services/collection/type.js'
 import { ParseService } from '../../electron/services/collection/parse.services.js'
 import type { GoodsConsumer, GoodsBatchObserver } from '../../electron/services/common/ozon-parse.services.js'
 import { VerificationFailedError } from '../../electron/services/common/verification-coordinator.services.js'
+import { BaseDataRequestError } from '../../electron/services/collection/collection-errors.services.js'
 
 async function parsedGoods(goods: any[], signal: AbortSignal, onGoods?: GoodsConsumer, onBatch?: GoodsBatchObserver) {
   if (goods.length) onBatch?.(goods)
@@ -152,6 +153,38 @@ test('normal completion saves before uploading, releases all services and does n
   assert.ok(f.calls.indexOf('save:1') < f.calls.indexOf('upload:1'))
   assertReleased(f.calls)
   await f.collection.clearStatus()
+  assertReleased(f.calls)
+})
+
+test('category mode collects and saves without a business window or legacy shop expansion', async () => {
+  const f = fixture({ isUseCategorySelect: 0, expendType: true, expendShopCount: 1, isUseAutoUpGoods: true })
+  const unavailable = async () => { assert.fail('category mode must not access a business window') }
+  for (const method of ['createCollectionWindow', 'getHTML', 'getDomain', 'scrollPage', 'changeUrl'])
+    f.services.main[method] = unavailable
+  f.deps.request = async config => config.url?.includes('getReMaiData')
+    ? { data: { list: [{ _id: '1' }], total: 1 } } : {}
+  let requested = 0
+  f.services.main.getDataByApi = async (id: string) => { assert.equal(id, '1'); requested++; return {} }
+  f.services.parse.ozonDetailParse = async (_data: unknown, domain: string, goods: any) => {
+    assert.equal(domain, 'https://www.ozon.ru')
+    return { id: goods._id, price: 1, sellers: { sellers: [{ link: '/shop/legacy', rating: { totalScore: 5 } }] } }
+  }
+  const result = await f.collection.run()
+  assert.equal(result.status, 'completed')
+  assert.equal(requested, 1)
+  assert.equal(result.upGoodsList.length, 1)
+  assert.ok(f.calls.includes('upload:1'))
+  assert.equal(f.calls.includes('open'), false)
+  assertReleased(f.calls)
+})
+
+test('an empty category result completes without opening any OZON page', async () => {
+  const f = fixture({ isUseCategorySelect: 0 })
+  f.services.main.createCollectionWindow = async () => { assert.fail('must not open a page') }
+  f.services.main.getDataByApi = async () => { assert.fail('must not request product details') }
+  const result = await f.collection.run()
+  assert.equal(result.status, 'completed')
+  assert.equal(result.progress.totalCount, 0)
   assertReleased(f.calls)
 })
 
@@ -633,6 +666,112 @@ test('a full page requests base data once for all products instead of once per p
   assert.deepEqual(baseCalls, [ids])
   assert.equal(result.upGoodsList.length, 30)
   assert.ok(result.upGoodsList.every(item => item.sellerNumber === 2 && item.salesDynamics === 100))
+  assertReleased(f.calls)
+})
+
+test('the final product base-data request can fail or time out after five saves without failing the task or upload', async () => {
+  for (const error of [new BaseDataRequestError(new Error('HTTP 503')), new TaskTimeoutError('获取基础数据')]) {
+    const f = fixture({ targetCount: 100, isUseAutoUpGoods: true })
+    const savedFive = Promise.withResolvers<void>()
+    const records: any[] = []
+    let reads = 0
+    f.deps.log.info = (label: string, data: any) => { if (label === '商品采集进度:') records.push(data) }
+    f.services.main.getHTML = async () => ({ html: reads++, domain: 'test' })
+    f.services.parse.getDataCount = () => 6
+    f.services.parse.ozonListParser = async (html: number, _domain: string, signal: AbortSignal, onGoods: GoodsConsumer, onBatch: GoodsBatchObserver) =>
+      parsedGoods(html === 0 ? ['1', '2', '3', '4', '5'].map(id => ({ id, cover: id }))
+        : html === 1 ? [{ id: '6', cover: '6' }] : [], signal, onGoods, onBatch)
+    const save = f.deps.save
+    f.deps.save = async (...args) => {
+      const result = await save(...args)
+      if (f.saved.length === 5) savedFive.resolve()
+      return result
+    }
+    f.services.data.getBaseData = async (goods: any[]) => {
+      if (goods[0].id !== '6') return goods
+      await savedFive.promise
+      await new Promise(setImmediate)
+      assert.equal(f.collection.getTaskInfo().progress.current, 1)
+      throw error
+    }
+    const result = await f.collection.run()
+    assert.equal(result.status, 'completed')
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.progress, { current: 0, total: 6, totalCount: 5 })
+    assert.deepEqual(result.upGoodsList.map(goods => goods.id).sort(), ['1', '2', '3', '4', '5'])
+    assert.ok(f.calls.includes('upload:5'))
+    assert.equal(records.length, 6)
+    assert.equal(records.filter(record => record.status === '成功').length, 5)
+    assert.deepEqual(records.filter(record => record.status === '失败').map(record => [record.goodsId, record.message]), [['6', error.message]])
+    assertReleased(f.calls)
+  }
+})
+
+test('a failed base-data batch releases backpressure and ignores late seller results while later batches save', { timeout: 2000 }, async () => {
+  const f = fixture({ targetCount: 100 })
+  const lateSellers = Promise.withResolvers<void>(), savedPeer = Promise.withResolvers<void>()
+  const records: any[] = []
+  let reads = 0
+  const failedIds = Array.from({ length: 24 }, (_, index) => String(index + 1))
+  f.services.main.getHTML = async () => ({ html: reads++, domain: 'test' })
+  f.services.parse.getDataCount = () => reads > 1 ? 25 : 24
+  f.services.parse.ozonListParser = async (html: number, _domain: string, signal: AbortSignal, onGoods: GoodsConsumer, onBatch: GoodsBatchObserver) => {
+    const goods = (html === 0 ? failedIds : html === 1 ? ['25'] : []).map(id => ({ id, cover: id }))
+    if (goods.length) onBatch(goods)
+    if (html === 0) await lateSellers.promise
+    for (const item of goods) await onGoods(item, signal)
+    return goods
+  }
+  f.services.data.getBaseData = async (goods: any[]) => {
+    if (goods[0].id !== '25') throw new BaseDataRequestError('当前网络不可用')
+    return goods
+  }
+  const save = f.deps.save
+  f.deps.save = async (...args) => { const result = await save(...args); savedPeer.resolve(); return result }
+  f.deps.log.info = (label: string, data: any) => { if (label === '商品采集进度:') records.push(data) }
+  const running = f.collection.run()
+  try {
+    await savedPeer.promise
+    assert.deepEqual(f.saved.map(goods => goods.id), ['25'])
+    assert.equal(records.filter(record => record.status === '失败').length, 24)
+    assert.ok(failedIds.every(id => records.some(record => record.goodsId === id)))
+    lateSellers.resolve()
+    const result = await running
+    assert.equal(result.status, 'completed')
+    assert.deepEqual(result.progress, { current: 0, total: 25, totalCount: 1 })
+    assert.equal(records.length, 25)
+    assertReleased(f.calls)
+  } finally { lateSellers.resolve(); await f.collection.cancel(); await running.catch(() => undefined) }
+})
+
+test('unexpected base-data processing and verification errors still fail the task', async () => {
+  for (const error of [new TypeError('invalid base-data response'), new VerificationFailedError('verification exhausted')]) {
+    const f = fixture()
+    f.services.data.getBaseData = async () => { throw error }
+    await assert.rejects(f.collection.run(), (failure: any) =>
+      failure instanceof CollectionRunError && failure.result.status === 'failed' && failure.result.error === error.message)
+    assertReleased(f.calls)
+  }
+})
+
+test('base-data deadline aborts the batch request and late results cannot save products after normal completion', async () => {
+  const f = fixture()
+  f.deps.timing!.operation = 30
+  const late = Promise.withResolvers<any[]>()
+  let requestSignal: AbortSignal | undefined
+  const records: any[] = []
+  f.deps.log.info = (label: string, data: any) => { if (label === '商品采集进度:') records.push(data) }
+  f.services.data.getBaseData = (_goods: any[], signal: AbortSignal) => { requestSignal = signal; return late.promise }
+  const result = await f.collection.run()
+  assert.equal(result.status, 'completed')
+  assert.equal(result.progress.current, 0)
+  assert.equal(result.progress.totalCount, 0)
+  assert.equal(requestSignal?.aborted, true)
+  assert.deepEqual(records.map(record => [record.goodsId, record.status, record.message]), [['1', '失败', '获取基础数据超时']])
+  late.resolve([{ id: '1', productId: '1' }])
+  await new Promise(setImmediate)
+  assert.equal(f.saved.length, 0)
+  assert.equal(records.length, 1)
   assertReleased(f.calls)
 })
 

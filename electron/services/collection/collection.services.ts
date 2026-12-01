@@ -12,6 +12,7 @@ import { TaskQueueService } from '../common/task-queue.services.js'
 import { TaskCancelledError, TaskScope, abortableDelay } from '../common/task-scope.services.js'
 import { isProductNetworkError } from '../common/ozon-parse.services.js'
 import type { VerificationState } from '../ozon/request-window.services.js'
+import { BaseDataRequestError } from './collection-errors.services.js'
 
 const PROCESSING_HIGH_WATERMARK = 20
 
@@ -20,6 +21,7 @@ interface PageBatch {
   candidates: readonly any[]
   ready: any[]
   finished: boolean
+  failed?: boolean
   wake?: () => void
 }
 
@@ -284,23 +286,26 @@ export class Collection {
     await this.step(() => this.runtime.excel.DeleteFilled(), '初始化表格')
     this.task.tableFilePath = undefined
     this.task.autoResult = undefined
-    await this.scope.run(
-      (signal) =>
-        this.runtime.main.createCollectionWindow(
-          this.task.targetUrl || 'https://www.ozon.ru',
-          signal,
-        ),
-      100_000,
-      '创建采集窗口',
-    )
+    const categoryMode = this.task.isUseCategorySelect === 0
+    if (!categoryMode) {
+      await this.scope.run(
+        (signal) =>
+          this.runtime.main.createCollectionWindow(
+            this.task.targetUrl || 'https://www.ozon.ru',
+            signal,
+          ),
+        100_000,
+        '创建采集窗口',
+      )
+    }
     this.scope.check()
     this.actor.send({ type: 'READY' })
-    this.outputLog('采集窗口已就绪')
-    await this.produceUntilTarget(() => this.task.isUseCategorySelect === 0 ? this.categoryMode() : this.getHtmlData())
+    this.outputLog(categoryMode ? '类目采集已就绪，接口使用公共委托请求窗口' : '采集窗口已就绪')
+    await this.produceUntilTarget(() => categoryMode ? this.categoryMode() : this.getHtmlData())
     this.scope.check()
     this.actor.send({ type: 'COLLECTED' })
     await this.waitForAllTasks()
-    if (this.task.expendType && !this.targetReached) {
+    if (!categoryMode && this.task.expendType && !this.targetReached) {
       this.actor.send({ type: 'EXPAND' })
       await this.produceUntilTarget(() => this.expendShop())
       this.scope.check()
@@ -523,8 +528,7 @@ export class Collection {
       if (this.targetReached) return
       const response = await this.runProductStage('OZON详情接口', () => this.runtime.main.getDataByApi(goods._id, signal), goods._id)
       signal.throwIfAborted()
-      const domain = await this.runtime.main.getDomain()
-      signal.throwIfAborted()
+      const domain = 'https://www.ozon.ru'
       const detail = await this.runProductStage('详情解析及跟卖接口', () => this.runtime.parse.ozonDetailParse(response, domain, goods, signal), goods._id)
       signal.throwIfAborted()
       message = detail?.failureReason ?? message
@@ -551,6 +555,7 @@ export class Collection {
           inner.throwIfAborted()
           if (this.targetReached) return
           if (!batch) throw new Error('页面批次尚未初始化')
+          if (batch.failed) return
           const context = this.productLogs.get(String(goods.id))
           if (context) this.finishProductOperation(context, '页面跟卖接口')
           batch.ready.push(goods)
@@ -609,10 +614,21 @@ export class Collection {
     try {
       // 一页只请求一次基础数据，与本页跟卖请求、后续滚动同时推进。
 
-      const base = await this.runProductStage('基础数据接口', () => scope.run(
-        inner => this.runtime.data.getBaseData([...batch.candidates], inner),
-        this.deps.timing?.operation ?? 30_000, '获取基础数据',
-      ), batch.candidates.map(goods => String(goods.id)))
+      let base: any[]
+      try {
+        base = await this.runProductStage('基础数据接口', () => scope.run(
+          inner => this.runtime.data.getBaseData([...batch.candidates], inner),
+          this.deps.timing?.operation ?? 30_000, '获取基础数据',
+        ), batch.candidates.map(goods => String(goods.id)))
+      } catch (error) {
+        scope.check()
+        if (!(error instanceof BaseDataRequestError) && !isProductNetworkError(error)) throw error
+        batch.failed = true
+        batch.ready.length = 0
+        for (const goods of batch.candidates)
+          this.finishProcessing(goods.id, true, { status: '失败', message: this.errorMessage(error) })
+        return
+      }
       scope.check()
       const lookup = new Map(base.map(item => [String(item.productId ?? item.id), item]))
       while (batch.ready.length || !batch.finished) {
