@@ -292,15 +292,63 @@ test('business logs contain exactly one terminal result per product and UI progr
   assert.equal(products.length, 6)
   assert.equal(new Set(products.map(record => record.goodsId)).size, 6)
   assert.ok(products.every(record => record.elapsedMs >= 0 && record.taskId === f.task._id))
-  assert.deepEqual(products.filter(record => record.status === '成功').map(record => record.goodsId).sort(), ['1', '6'])
+  assert.deepEqual(products.filter(record => record.status === '成功').map(record => record.goodsId).sort(), ['1', '2', '5', '6'])
+  assert.equal(records.find(record => record.goodsId === '2').message, '商品不符合基础筛选条件，已跳过')
   assert.equal(records.find(record => record.goodsId === '3').message, '1688结果等待超时')
   assert.equal(records.find(record => record.goodsId === '4').message, '服务端商品筛选无结果')
   assert.equal(records.find(record => record.goodsId === '5').newCount, 0)
+  assert.equal(records.find(record => record.goodsId === '5').message, '商品处理完成，无新增商品（新增数量为0）')
   assert.equal(events.filter(event => event.log).length, 6)
   assert.ok(events.some(event => !event.log && event.collectionTask.progress.current === 6))
   await f.collection.clearStatus()
   assert.equal(records.filter(record => record.label === '采集任务状态变更:').length, 1)
   assertReleased(f.calls)
+})
+
+test('normal results without saved data succeed while task errors and cancellation still fail product results', () => {
+  for (const error of [undefined, new Error('任务异常'), new TaskCancelledError('任务已取消')]) {
+    const f = fixture()
+    const records: any[] = []
+    f.deps.log.info = (label: string, data: any) => { if (label === '商品采集进度:') records.push(data) }
+    const collection = f.collection as any
+    collection.trackProcessing([{ id: '1' }])
+    if (error) collection.productionScope.stop(error)
+    collection.finishProcessing('1')
+    collection.finishProcessing('1')
+    assert.equal(records.length, 1)
+    assert.equal(records[0].status, error ? '失败' : '成功')
+    assert.equal(records[0].message, error?.message ?? '商品处理完成，无需保存，已跳过')
+    assert.equal(f.saved.length, 0)
+  }
+})
+
+test('category base and detail rejections succeed without saving and detail request errors still fail', async () => {
+  for (const stage of ['base', 'detail', 'request-error', 'no-price']) {
+    const f = fixture({ isUseCategorySelect: 0 })
+    const records: any[] = []
+    f.deps.log.info = (label: string, data: any) => { if (label === '商品采集进度:') records.push(data) }
+    f.deps.request = async config => config.url?.includes('getReMaiData')
+      ? { data: { list: [{ _id: '1' }], total: 1 } } : {}
+    f.services.data.filterData = async (goods: any[], _task: Task, phase: string) => phase === stage ? [] : goods
+    f.services.main.getDataByApi = async () => {
+      if (stage === 'request-error') throw new TaskTimeoutError('OZON 接口请求')
+      return {}
+    }
+    f.services.parse.ozonDetailParse = async () => stage === 'no-price' ? {} : { id: '1', price: 1 }
+    const result = await f.collection.run()
+    assert.equal(result.status, 'completed')
+    assert.equal(result.progress.totalCount, 0)
+    assert.equal(f.saved.length, 0)
+    assert.equal(records.length, 1)
+    assert.equal(records[0].status, stage === 'base' || stage === 'detail' ? '成功' : '失败')
+    assert.equal(records[0].message, {
+      base: '商品不符合基础筛选条件，已跳过',
+      detail: '商品不符合详情筛选条件，已跳过',
+      'request-error': 'OZON 接口请求超时',
+      'no-price': '商品详情无有效价格',
+    }[stage])
+    assertReleased(f.calls)
+  }
 })
 
 test('target completion records its success once and terminal failures for every remaining product', async () => {
@@ -605,14 +653,19 @@ test('category defaults to one second between launches while earlier detail requ
   } finally { gate.resolve(); await f.collection.cancel(); await running.catch(() => undefined) }
 })
 
-test('one category Failed to fetch does not cancel other products or prevent successful saving', async () => {
+for (const [label, networkError] of [
+  ['plain', new Error('Failed to fetch')],
+  ['native TypeError', new TypeError('Failed to fetch')],
+  ['renderer Error', new Error('TypeError: Failed to fetch\n    at <anonymous>:6:34\n    at <anonymous>:16:9')],
+  ['serialized string', 'TypeError: Failed to fetch\n    at <anonymous>:6:34\n    at <anonymous>:16:9'],
+] as const) test(`one category fetch failure (${label}) does not cancel other products or prevent successful saving`, async () => {
   const f = fixture({ isUseCategorySelect: 0 })
   const records: any[] = []
   f.deps.log.info = (label: string, data: any) => { if (label === '商品采集进度:') records.push(data) }
   f.deps.request = async config => config.url?.includes('getReMaiData')
     ? { data: { list: ['1', '2', '3'].map(_id => ({ _id })), total: 3 } } : {}
   f.services.main.getDataByApi = async (id: string) => {
-    if (id === '1') throw new Error('Failed to fetch')
+    if (id === '1') throw networkError
     return {}
   }
   f.services.parse.ozonDetailParse = async (_data: unknown, _domain: string, goods: any) => ({ id: goods._id, price: 1 })
@@ -620,7 +673,7 @@ test('one category Failed to fetch does not cancel other products or prevent suc
   assert.equal(result.status, 'completed')
   assert.deepEqual(result.upGoodsList.map(goods => goods.id), ['2', '3'])
   assert.equal(f.collection.getTaskInfo().progress.current, 0)
-  assert.ok(records.some(data => data.goodsId === '1' && data.taskId === f.task._id && data.status === '失败' && data.message === 'Failed to fetch'))
+  assert.ok(records.some(data => data.goodsId === '1' && data.taskId === f.task._id && data.status === '失败' && data.message === (networkError instanceof Error ? networkError.message : networkError)))
   assertReleased(f.calls)
 })
 
@@ -903,7 +956,7 @@ test('page products report the slower shared base-data request when it overlaps 
   assertReleased(f.calls)
 })
 
-test('page seller timeouts deduct failed products, release backpressure and allow peers to save', { timeout: 3000 }, async () => {
+test('page seller timeouts and renderer fetch errors deduct failed products, release backpressure and allow peers to save', { timeout: 3000 }, async () => {
   const f = fixture({ targetCount: 100 })
   const gate = Promise.withResolvers<void>(), skipped = Promise.withResolvers<void>()
   const snapshots: number[] = []
@@ -915,6 +968,7 @@ test('page seller timeouts deduct failed products, release backpressure and allo
   f.services.main.scrollPage = async () => { scrolls++; return false }
   f.services.parse = new ParseService({ getSellingData: async (url, signal) => {
     const id = Number(decodeURIComponent(url).match(/product_id=(\d+)/)![1])
+    if (id <= 10) throw new Error('TypeError: Failed to fetch\n    at <anonymous>:6:34\n    at <anonymous>:16:9')
     if (id <= 21) throw new TaskTimeoutError('OZON 接口请求')
     signal!.addEventListener('abort', () => { peerAborted = true }, { once: true })
     await gate.promise

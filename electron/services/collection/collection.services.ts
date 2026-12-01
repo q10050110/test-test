@@ -405,7 +405,10 @@ export class Collection {
     this.productLogs.delete(goodsId)
     const now = performance.now()
     const elapsedMs = context ? Math.round(now - context.started) : 0
-    const result = outcome ?? { status: '失败', message: this.errorMessage(this.failure ?? this.productionScope.signal.reason ?? '商品处理结束，未产生可保存结果') }
+    const error = this.failure ?? this.productionScope.signal.reason
+    const result: ProductOutcome = outcome ?? (error === undefined
+      ? { status: '成功', message: '商品处理完成，无需保存，已跳过' }
+      : { status: '失败', message: this.errorMessage(error) })
     if (context) {
       // 超时或取消时，底层 Promise 可能还未退出，也要计入已经消耗的时间。
       for (const stage of context.activeOperations.keys()) this.finishProductOperation(context, stage, now)
@@ -534,7 +537,7 @@ export class Collection {
         () => this.runtime.data.filterData(unique, this.task, 'base'), unique.map(goods => String(goods._id)))
       const accepted = new Set(filtered.map(goods => String(goods._id)))
       for (const goods of unique) {
-        if (!accepted.has(String(goods._id))) this.finishProcessing(goods._id, false, { status: '失败', message: '未通过商品基础筛选' })
+        if (!accepted.has(String(goods._id))) this.finishProcessing(goods._id, false, { status: '成功', message: '商品不符合基础筛选条件，已跳过' })
       }
 
       this.trackProcessing(filtered.map(goods => ({ ...goods, id: goods._id })))
@@ -560,6 +563,7 @@ export class Collection {
 
   private async produceDetail(goods: any, signal: AbortSignal) {
     let handedOff = false
+    let status: ProductOutcome['status'] = '失败'
     let message = '商品详情无有效价格'
     try {
       signal.throwIfAborted()
@@ -575,14 +579,15 @@ export class Collection {
           [{ href: `https://www.ozon.ru/product/${detail.id}`, ...detail }], this.task, 'detail',
         ), goods._id)
         signal.throwIfAborted()
-        message = '未通过商品详情筛选'
+        message = '商品不符合详情筛选条件，已跳过'
         this.enqueue(filtered)
         handedOff = filtered.length > 0
+        status = '成功'
       }
     } catch (error) {
       message = this.errorMessage(error)
       throw error
-    } finally { if (!handedOff) this.finishProcessing(goods._id, true, { status: '失败', message }) }
+    } finally { if (!handedOff) this.finishProcessing(goods._id, true, { status, message }) }
   }
 
   private async producePage(job: Extract<ProducerJob, { kind: 'page' }>, signal: AbortSignal) {
@@ -693,7 +698,7 @@ export class Collection {
     signal.throwIfAborted()
     const accepted = new Set(filtered.map(item => String(item.id)))
     for (const item of base) {
-      if (!accepted.has(String(item.id))) this.finishProcessing(item.id, true, { status: '失败', message: '未通过商品基础筛选' })
+      if (!accepted.has(String(item.id))) this.finishProcessing(item.id, true, { status: '成功', message: '商品不符合基础筛选条件，已跳过' })
     }
     this.enqueue(filtered)
   }
@@ -809,15 +814,15 @@ export class Collection {
         this.targetData += count
       }
       this.finishProcessing(goods.id, false, {
-        status: count > 0 ? '成功' : '失败',
-        message: count > 0 ? '商品处理完成' : '服务端返回新增数量为0', newCount: count,
+        status: '成功',
+        message: count > 0 ? '商品处理完成' : '商品处理完成，无新增商品（新增数量为0）', newCount: count,
       })
       if (this.targetReached) {
         this.productionScope.stop(new TaskCancelledError('已达到采集目标'))
         this.finishRemainingProducts('已达到采集目标，停止处理剩余商品')
       }
 
-      this.outputLog(count > 0 ? '商品已保存' : '商品处理完成：服务端返回新增数量为0')
+      this.outputLog(count > 0 ? '商品已保存' : '商品处理完成，无新增商品（新增数量为0）')
     } finally {
       scope.stop()
       if (reservation && this.saveReservations.delete(reservation)) {

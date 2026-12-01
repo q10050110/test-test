@@ -13,7 +13,8 @@ export type GoodsFailureObserver = (goods: any, error: unknown) => void
 export function isProductNetworkError(error: unknown) {
   if (error instanceof VerificationFailedError) return false
   const message = error instanceof Error ? error.message : String(error)
-  return error instanceof TaskTimeoutError || /^(?:Failed to fetch|fetch failed|NetworkError\b)/i.test(message)
+  // 主框架执行脚本的异常可能把 TypeError 前缀和调用栈一起放进 message。
+  return error instanceof TaskTimeoutError || /^(?:TypeError:\s*)?(?:Failed to fetch\b|fetch failed\b|NetworkError\b)/i.test(message)
 }
 export interface SellerSummary {
   available: boolean
