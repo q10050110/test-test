@@ -79,7 +79,7 @@ export class InspectionServices {
     return result
   }
   private async workflow() {
-    await this.scope.run(signal => this.services!.main.createCollectionWindow(this.inspection.shopUrl, signal), 100_000, '创建巡查窗口')
+    await this.scope.run(signal => this.services!.main.createCollectionWindow(this.inspection.shopUrl, signal), 120_000, '创建巡查窗口')
     this.scope.check()
     this.actor.send({ type: 'READY' })
     this.outputLog('巡查窗口已就绪')

@@ -511,10 +511,10 @@ stateDiagram-v2
 | 边界 | 默认期限/策略 | 位置 |
 | --- | --- | --- |
 | 普通 `step`、基础数据、筛选翻译、实际保存请求 | 30 秒；保存目标名额等待独立于网络超时 | `Collection` 的 `timing.operation` |
-| 页面接口及验证等待 `pageStep` | 支持整项任务取消；内部网络/窗口加载各限 30 秒，验证最多 3 轮 | `OzonRequestWindowService` |
+| 页面接口及验证等待 `pageStep` | 支持整项任务取消；内部网络请求限 30 秒，公共窗口加载及验证前 DOM 等待各限 120 秒，验证最多 3 轮 | `OzonRequestWindowService` |
 | 1688 图搜单项 | 120 秒 | `timing.item` |
 | 整项任务、排空等待 | 默认不设总时限，仍支持取消 | `timing.run ?? 0` |
-| 创建 OZON 窗口 | 100 秒 | `workflow` 与窗口加载逻辑 |
+| 创建 OZON 窗口 | 120 秒 | `workflow` 与窗口加载逻辑 |
 | 进入其他页面 | 窗口加载内层 60 秒，还受外层 `step` 限制 | `changeUrl` 调用链 |
 | 1688 单次窗口操作 | 整体 120 秒兜底，入口/下载/上传/结果/读取各有独立阶段期限，还受商品队列期限限制 | `WindowService.createWindow` |
 | 自动上架 | 10 分钟 | `workflow` |

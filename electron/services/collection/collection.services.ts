@@ -294,7 +294,7 @@ export class Collection {
             this.task.targetUrl || 'https://www.ozon.ru',
             signal,
           ),
-        100_000,
+        120_000,
         '创建采集窗口',
       )
     }

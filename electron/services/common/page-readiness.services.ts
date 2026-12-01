@@ -8,7 +8,7 @@ export async function executePageJavaScript<T = any>(wc: WebContents, script: st
 }
 
 /** DOM 可用即可，不要求图片、广告等资源全部加载结束。 */
-export async function waitForPageDOM(wc: WebContents, signal?: AbortSignal, timeoutMs = 30_000) {
+export async function waitForPageDOM(wc: WebContents, signal?: AbortSignal, timeoutMs = 120_000) {
   const scope = new TaskScope(signal)
   try {
     await scope.run(innerSignal => new Promise<void>((resolve, reject) => {
