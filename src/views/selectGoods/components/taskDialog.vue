@@ -724,7 +724,10 @@ defineExpose({
                 @change="autoUpHandle"
               />
               <a-tooltip title="自动上架为上品帮erp会员专属功能，上架时会消耗上品帮erp的上架额度">
-                <img src="@/assets/view/vip-logo.png" class="info-icon" />
+                <span class="erp-vip-badge">
+                  <img src="@/assets/view/vip-logo.png" class="erp-vip-icon" alt="" />
+                  上品帮 ERP 会员专属
+                </span>
               </a-tooltip>
             </h3>
             <div class="form-section">
@@ -1828,6 +1831,29 @@ section {
 
   &:hover {
     color: #1890ff;
+  }
+}
+
+.erp-vip-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 4px;
+  padding: 2px 8px;
+  border: 1px solid #ffe1ad;
+  border-radius: 6px;
+  background: #fff7e6;
+  color: #ad6800;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  cursor: help;
+
+  .erp-vip-icon {
+    width: 14px;
+    height: 14px;
+    object-fit: contain;
   }
 }
 
