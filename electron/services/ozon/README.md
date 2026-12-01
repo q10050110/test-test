@@ -59,6 +59,10 @@
 
 单次网络请求、请求窗口加载各限 30 秒。OpenCV 检查、注入和初始化分别有独立期限，单次滑块拖动限 30 秒。每轮恢复都响应任务取消。
 
+公共委托窗口导航以 `dom-ready` 为完成条件，随后直接发起接口请求，不再额外等待 1 秒。公共请求、对应的取消脚本、HTML 读取、滚动及验证脚本通过 `page-readiness.services.ts` 的 `mainFrame.executeJavaScript` 执行，绕过 `webContents.executeJavaScript` 对 `did-stop-loading` 的内部等待。请求仍使用原页面的 Cookie 和 `credentials: include`，响应正文读取、JSON 解析、超时和 403 恢复规则保持原有处理。
+
+验证准备和检测滑块前仅等待 DOM 可用：先注册 `dom-ready` 等监听，再在主框架检查 `document.readyState`、`document.body` 和非 `about:blank` 地址。DOM 等待最多 30 秒，不要求 `isLoadingMainFrame()` 变为 false；取消、窗口关闭、渲染进程退出、主框架加载失败和超时都会释放监听。DOM 就绪后的脚本执行仍有各自期限；验证后的 `settleMs` 等待继续保留，与导航就绪等待独立。
+
 采集工作流的 `pageStep` 只负责整项任务取消，把网络和验证时限交给请求窗口，避免旧的普通 `step` 30 秒期限提前中止验证。整项任务显式配置的 `timing.run` 总期限仍然有效。读取业务页面的 HTML 自身仍有 30 秒期限。
 
 窗口异常关闭、渲染进程退出会中止旧服务的请求，后续请求可重建共享服务。单个请求取消不会关闭共享窗口，也不会取消其他请求正在等待的初始化。取消与销毁解除所属请求的监听，不会中止其他任务。

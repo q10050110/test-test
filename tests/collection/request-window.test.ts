@@ -15,6 +15,9 @@ const requests: string[] = []
 const defaultSession = {}
 
 class FakeContents extends EventEmitter {
+  get mainFrame() {
+    return { executeJavaScript: (script: string) => script.includes('document.readyState') ? Promise.resolve(true) : this.executeJavaScript(script) }
+  }
   constructor(private win: FakeWindow) { super() }
   get session() { return this.win.options.webPreferences.session ?? defaultSession }
   getURL() { return this.win.url }
@@ -92,6 +95,55 @@ test('normal requests reuse one window and its original Session with renderer is
     assert.equal(f.attempts(), 0)
   } finally { f.worker.destroy() }
   assert.equal(FakeWindow.instances[0]!.destroyed, true)
+})
+
+test('DOM-ready dispatches a request through the main frame while the full load is pending without a settle delay', { timeout: 2000 }, async () => {
+  const f = fixture(), resources = Promise.withResolvers<void>()
+  const worker = new OzonRequestWindowService({}, entry, undefined, { settleMs: 5000, loadTimeoutMs: 1000, requestTimeoutMs: 500 })
+  const original = FakeWindow.prototype.loadURL
+  let fullLoadFinished = false
+  FakeWindow.prototype.loadURL = async function(url: string) {
+    await original.call(this, url)
+    await resources.promise
+    fullLoadFinished = true
+  }
+  onLoad = win => {
+    const dispatch = win.contents.executeJavaScript.bind(win.contents)
+    Object.defineProperty(win.contents, 'mainFrame', { value: { executeJavaScript: dispatch } })
+    win.contents.executeJavaScript = async () => { assert.fail('must bypass WebContents loading wait') }
+  }
+  try {
+    assert.equal((await worker.request(api)).success, true)
+    assert.equal(fullLoadFinished, false)
+    assert.deepEqual(requests, [api])
+  } finally { resources.resolve(); FakeWindow.prototype.loadURL = original; worker.destroy(); f.worker.destroy() }
+})
+
+test('cancelling a request executes the renderer abort through the main frame even while the page is loading', async () => {
+  const f = fixture(), controller = new AbortController(), entered = Promise.withResolvers<AbortSignal>()
+  const page: any = {}
+  onLoad = win => {
+    Object.defineProperty(win.contents, 'mainFrame', { value: {
+      executeJavaScript: (script: string) => runInNewContext(script, {
+        window: page, Map, AbortController,
+        fetch: async (_url: string, options: any) => {
+          entered.resolve(options.signal)
+          return await new Promise((_resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('renderer fetch aborted')), { once: true }))
+        },
+      }),
+    } })
+    win.contents.executeJavaScript = async () => { assert.fail('abort must not wait for WebContents loading') }
+  }
+  const running = f.worker.request(api, controller.signal)
+  const rejected = assert.rejects(running, /cancel direct request/)
+  try {
+    const rendererSignal = await entered.promise
+    controller.abort(new Error('cancel direct request'))
+    await rejected
+    await new Promise(setImmediate)
+    assert.equal(rendererSignal.aborted, true)
+    assert.equal(page.__serviceRequests.size, 0)
+  } finally { f.worker.destroy(); await running.catch(() => undefined) }
 })
 
 test('normal requests run concurrently in one window after shared initialization', async () => {

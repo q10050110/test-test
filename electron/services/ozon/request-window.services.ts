@@ -101,7 +101,7 @@ export class OzonRequestWindowService extends BrowserWindowService {
     if (!win || win.isDestroyed()) throw new Error('OZON 请求窗口已关闭')
     await this.loadWindow(win, url, {
       event: 'dom-ready', timeoutMs: this.options.loadTimeoutMs ?? 30_000,
-      readyDelayMs: this.options.settleMs ?? 1000, allowHttpErrorPage: true, signal,
+      readyDelayMs: 0, allowHttpErrorPage: true, signal,
     })
   }
 

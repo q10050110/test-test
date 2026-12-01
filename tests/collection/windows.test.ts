@@ -4,6 +4,9 @@ import { EventEmitter, getEventListeners } from 'node:events'
 import { registerHooks } from 'node:module'
 
 class FakeContents extends EventEmitter {
+  get mainFrame() {
+    return { executeJavaScript: (script: string) => script.includes('document.readyState') ? Promise.resolve(true) : this.executeJavaScript() }
+  }
   destroyed = false
   stopped = false
   isDestroyed() {
@@ -75,6 +78,7 @@ const { MainWindowService: InspectionWindowService } = await import('../../elect
 hooks.deregister()
 
 class TestWindowService extends BrowserWindowService {
+  scroll() { return this.scrollWindow() }
   async open(timeoutMs = 1000) {
     const win = this.createBrowserWindow()
     try {
@@ -86,6 +90,22 @@ class TestWindowService extends BrowserWindowService {
     }
   }
 }
+
+test('HTML reading and scrolling bypass WebContents loading waits once the page is visible', async () => {
+  const service = new TestWindowService()
+  const opening = service.open()
+  const win = FakeWindow.instances.at(-1)!
+  win.contents.emit('did-finish-load')
+  await opening
+  win.contents.executeJavaScript = () => { assert.fail('must not use WebContents script execution') }
+  Object.defineProperty(win.contents, 'mainFrame', { value: {
+    executeJavaScript: async (script: string) => script.includes('outerHTML') ? '<html><body>visible</body></html>' : true,
+  } })
+  try {
+    assert.equal((await service.getHTML()).html, '<html><body>visible</body></html>')
+    assert.equal(await service.scroll(), true)
+  } finally { service.destroy() }
+})
 
 test('shared window load deadline destroys the window and detaches all owned listeners', async () => {
   const service = new TestWindowService()

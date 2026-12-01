@@ -1,6 +1,7 @@
 import { BrowserWindow, type BrowserWindowConstructorOptions } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { TaskCancelledError } from './task-scope.services.js'
+import { executePageJavaScript } from './page-readiness.services.js'
 
 export interface WindowLoadOptions {
   event?: 'dom-ready' | 'did-finish-load'
@@ -124,14 +125,14 @@ export class BrowserWindowService {
     const win = this.browserWindow
     if (!win || win.isDestroyed()) return { html: undefined, domain: '' }
     const wc = win.webContents
-    const html = await wc.executeJavaScript('document.documentElement.outerHTML')
+    const html = await executePageJavaScript(wc, 'document.documentElement.outerHTML')
     signal?.throwIfAborted()
     return { html, domain: new URL(wc.getURL()).origin }
   }
 
   protected async scrollWindow(viewportRatio = 0.8, durationMs = 3000) {
     if (!this.browserWindow || this.browserWindow.isDestroyed()) return false
-    const result = await this.browserWindow.webContents.executeJavaScript(`(() => {
+    const result = await executePageJavaScript(this.browserWindow.webContents, `(() => {
       return new Promise(resolve => {
         const startY = window.scrollY;
         const height = window.innerHeight;
@@ -161,11 +162,11 @@ export class BrowserWindowService {
     const id = JSON.stringify(randomUUID())
     const abort = () => {
       if (!wc.isDestroyed())
-        void wc.executeJavaScript(`window.__serviceRequests?.get(${id})?.abort()`).catch(() => undefined)
+        void executePageJavaScript(wc, `window.__serviceRequests?.get(${id})?.abort()`).catch(() => undefined)
     }
     signal?.addEventListener('abort', abort, { once: true })
     try {
-      const result = await wc.executeJavaScript(`(async () => {
+      const result = await executePageJavaScript(wc, `(async () => {
         const requests = window.__serviceRequests ||= new Map();
         const controller = new AbortController();
         requests.set(${id}, controller);

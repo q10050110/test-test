@@ -9,6 +9,7 @@
 | [task-scope.services.ts](./task-scope.services.ts) | 可取消的 Promise 等待、定时器、操作超时、父子取消信号 | 组合使用 `TaskScope`，向底层操作传递 signal |
 | [task-queue.services.ts](./task-queue.services.ts) | RxJS 并发调度、待处理/活跃 ID 去重、排空和销毁 | 泛型指定任务数据，构造时注入处理函数、并发数和错误策略 |
 | [browser-window.services.ts](./browser-window.services.ts) | 单窗口创建、所有权、加载等待、异常关闭、HTML 读取、滚动、页面会话 JSON 请求和销毁 | 业务窗口继承 `BrowserWindowService` |
+| [page-readiness.services.ts](./page-readiness.services.ts) | DOM 就绪等待及当前主框架脚本执行，不等待整页资源加载停止 | 已就绪页面用 `executePageJavaScript`；需要 DOM 时用 `waitForPageDOM` |
 | [slider-verification.services.ts](./slider-verification.services.ts) | OpenCV 初始化、验证页面准备、滑块检测与拖动，统一最多 3 次尝试 | 组合调用 `SliderVerificationService`；是否恢复由请求方确认 |
 | [verification-coordinator.services.ts](./verification-coordinator.services.ts) | 同 Session/来源的请求与验证协调，取消与验证接手 | 请求方通过 `request/recover` 进入协调流程 |
 | [json-file-store.services.ts](./json-file-store.services.ts) | 哈希文件名、JSON 读写、单文件原子替换和删除 | 业务存储继承 `JsonFileStoreService` |

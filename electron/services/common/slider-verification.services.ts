@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { TaskScope, abortableDelay } from './task-scope.services.js'
+import { executePageJavaScript, waitForPageDOM } from './page-readiness.services.js'
 import log from '../../log/business.js'
 
 export const MAX_SLIDER_ATTEMPTS = 3
@@ -15,24 +16,29 @@ export class SliderVerificationService {
   async hasChallenge(wc: WebContents, signal?: AbortSignal): Promise<boolean> {
     const scope = new TaskScope(signal)
     try {
-      return Boolean(await scope.run(() => wc.executeJavaScript('Boolean(document.querySelector("#slider"))'), 5000, '检测滑块'))
+      await waitForPageDOM(wc, scope.signal)
+      return Boolean(await scope.run(() => executePageJavaScript(wc, 'Boolean(document.querySelector("#slider"))'), 5000, '检测滑块'))
     } finally { scope.stop() }
   }
 
   async prepare(wc: WebContents, signal?: AbortSignal) {
     const scope = new TaskScope(signal)
     try {
-      const clicked = await scope.run(() => wc.executeJavaScript(
+      await waitForPageDOM(wc, scope.signal)
+      const clicked = await scope.run(() => executePageJavaScript(wc,
         '(() => { const button = document.querySelector("body > div.con p.h") && document.querySelector(".rb"); if (!button) return false; button.click(); return true; })()',
       ), 5000, '准备验证页面')
-      if (clicked) await abortableDelay(2000, signal)
+      if (clicked) {
+        await abortableDelay(2000, scope.signal)
+        await waitForPageDOM(wc, scope.signal)
+      }
     } finally { scope.stop() }
   }
 
   async injectOpenCV(wc: WebContents, signal?: AbortSignal) {
     const scope = new TaskScope(signal)
     try {
-      if (await scope.run(() => wc.executeJavaScript('Boolean(window.cv && window.cv.imread)'), 5000, '检测 OpenCV')) return
+      if (await scope.run(() => executePageJavaScript(wc, 'Boolean(window.cv && window.cv.imread)'), 5000, '检测 OpenCV')) return
       const file = app.isPackaged ? path.join(process.resourcesPath, 'preloads', 'opencv.js') : path.join(directory, '../../preloads/opencv.js')
       let content: string
       try { content = await readFile(file, { encoding: 'utf8', signal }) }
@@ -40,9 +46,10 @@ export class SliderVerificationService {
         if (app.isPackaged || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
         content = await readFile(path.join(directory, '../../../electron/preloads/opencv.js'), { encoding: 'utf8', signal })
       }
-      await scope.run(() => wc.executeJavaScript(content), 10_000, '注入 OpenCV')
+      // 注入只产生全局副作用，不将含函数的 OpenCV 模块作为返回值序列化。
+      await scope.run(() => executePageJavaScript(wc, `${content}\n;void 0;`), 10_000, '注入 OpenCV')
       await scope.run(async innerSignal => {
-        while (!await wc.executeJavaScript('Boolean(window.cv && window.cv.imread)')) await abortableDelay(100, innerSignal)
+        while (!await executePageJavaScript(wc, 'Boolean(window.cv && window.cv.imread)')) await abortableDelay(100, innerSignal)
       }, 10_000, '初始化 OpenCV')
     } finally { scope.stop() }
   }
@@ -54,7 +61,7 @@ export class SliderVerificationService {
       // 页面上的 CDN 图片可能已污染 Canvas。用原 Session 读取图片字节，
       // 再创建仅供计算的 data URL 图片，页面节点及拖动坐标仍使用原图。
       const images = await this.readCanvasImages(wc, scope.signal)
-      const result = await scope.run(() => wc.executeJavaScript(`
+      const result = await scope.run(() => executePageJavaScript(wc, `
         (async () => {
           try {
             const cv = window.cv;
@@ -452,7 +459,7 @@ export class SliderVerificationService {
     const scope = new TaskScope(signal)
     try {
       return await scope.run(async innerSignal => {
-        const sources: string[] = await wc.executeJavaScript(`
+        const sources: string[] = await executePageJavaScript(wc, `
           ['#image', '#puzzle'].map(selector => {
             const image = document.querySelector(selector);
             return image?.currentSrc || image?.src || '';

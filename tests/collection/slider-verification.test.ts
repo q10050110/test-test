@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { runInNewContext } from 'node:vm'
+import { EventEmitter, getEventListeners } from 'node:events'
 
 const hooks = registerHooks({
   resolve(specifier, context, next) {
@@ -16,6 +17,7 @@ const hooks = registerHooks({
   },
 })
 const { SliderVerificationService } = await import('../../electron/services/common/slider-verification.services.js')
+const { waitForPageDOM } = await import('../../electron/services/common/page-readiness.services.js')
 hooks.deregister()
 
 function fixture(sources = ['https://cdn.example/background.png', 'https://cdn.example/puzzle.png']) {
@@ -47,6 +49,8 @@ function fixture(sources = ['https://cdn.example/background.png', 'https://cdn.e
     }),
   }
   const wc = {
+    isDestroyed: () => false,
+    get mainFrame() { return { executeJavaScript: (script: string) => wc.executeJavaScript(script) } },
     session: { async fetch(url: string, options: any) {
       calls.push({ url, options })
       return { ok: true, status: 200, headers: { get: () => 'image/png' }, arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }
@@ -57,6 +61,74 @@ function fixture(sources = ['https://cdn.example/background.png', 'https://cdn.e
   }
   return { wc, calls, elements, drawn: () => drawn }
 }
+
+function loadingPage(initiallyReady = false) {
+  let domReady = initiallyReady
+  const wc = Object.assign(new EventEmitter(), {
+    isDestroyed: () => false,
+    isLoadingMainFrame: () => true,
+    scripts: 0,
+    mainFrame: { async executeJavaScript(script: string) {
+      if (script.includes('document.readyState')) return domReady
+      wc.scripts++
+      return false
+    } },
+    async executeJavaScript() { assert.fail('verification must not wait for WebContents loading') },
+  })
+  return { wc, ready() { domReady = true; wc.emit('dom-ready') } }
+}
+
+test('visible DOM can be checked for verification while loading remains true and no stop-loading event occurs', { timeout: 1000 }, async () => {
+  const f = loadingPage(true)
+  await new SliderVerificationService().checkPage(f.wc as any)
+  assert.equal(f.wc.scripts, 2)
+  assert.equal(f.wc.isLoadingMainFrame(), true)
+  assert.deepEqual(f.wc.eventNames(), [])
+})
+
+test('verification waits for DOM readiness and immediately executes after dom-ready', async () => {
+  const f = loadingPage()
+  const running = new SliderVerificationService().prepare(f.wc as any)
+  await new Promise(setImmediate)
+  assert.equal(f.wc.scripts, 0)
+  f.ready()
+  await running
+  assert.equal(f.wc.scripts, 1)
+  assert.deepEqual(f.wc.eventNames(), [])
+})
+
+test('cancelling DOM preparation removes listeners and prevents a late button click', async () => {
+  const f = loadingPage(), controller = new AbortController()
+  const running = new SliderVerificationService().prepare(f.wc as any, controller.signal)
+  const rejected = assert.rejects(running, /cancel preparation/)
+  await new Promise(setImmediate)
+  controller.abort(new Error('cancel preparation'))
+  await rejected
+  f.ready()
+  assert.equal(f.wc.scripts, 0)
+  assert.deepEqual(f.wc.eventNames(), [])
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+})
+
+test('a page without a ready DOM still times out and releases its listeners', async () => {
+  const f = loadingPage()
+  await assert.rejects(waitForPageDOM(f.wc as any, undefined, 10), /等待页面 DOM 就绪超时/)
+  assert.deepEqual(f.wc.eventNames(), [])
+})
+
+test('main-frame failure, renderer exit and window close reject DOM waiting and release listeners', async () => {
+  for (const event of ['did-fail-load', 'render-process-gone', 'destroyed']) {
+    const f = loadingPage()
+    const running = waitForPageDOM(f.wc as any)
+    const rejected = assert.rejects(running, event === 'did-fail-load' ? /ERR_CONNECTION_TIMED_OUT/ : /窗口/)
+    await new Promise(setImmediate)
+    f.wc.emit('did-fail-load', {}, -118, 'ERR_CONNECTION_TIMED_OUT', 'https://cdn.example', false)
+    assert.equal(f.wc.listenerCount('dom-ready'), 1)
+    f.wc.emit(event, {}, -118, 'ERR_CONNECTION_TIMED_OUT', 'https://www.ozon.ru/', true)
+    await rejected
+    assert.deepEqual(f.wc.eventNames(), [])
+  }
+})
 
 test('cross-origin captcha images use the original Session and clean canvas copies', async () => {
   const f = fixture()
