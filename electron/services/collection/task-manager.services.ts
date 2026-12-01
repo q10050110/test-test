@@ -166,7 +166,8 @@ export class TaskManager {
     else {
       this.taskQueue.push(taskId)
       log.info('采集任务等待执行名额:', {
-        taskId, max: this.maxConcurrentTasks, active: this.activeTasks.size, pending: this.taskQueue.length,
+        taskId, taskName: task.getTaskInfo().taskName,
+        max: this.maxConcurrentTasks, active: this.activeTasks.size, pending: this.taskQueue.length,
       })
       await task.updateStatus('pending')
       // 云端 pending 同步期间可能已经释放名额并启动，不能再推送过时状态。
@@ -185,7 +186,8 @@ export class TaskManager {
     if (!task || this.stopping) return Promise.resolve()
     this.activeTasks.add(taskId)
     log.info('采集任务开始执行:', {
-      taskId, max: this.maxConcurrentTasks, active: this.activeTasks.size, pending: this.taskQueue.length,
+      taskId, taskName: task.getTaskInfo().taskName,
+      max: this.maxConcurrentTasks, active: this.activeTasks.size, pending: this.taskQueue.length,
     })
     this.notifyTaskUpdate(taskId, 'running')
     const store = this.resultStore

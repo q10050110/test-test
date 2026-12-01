@@ -84,11 +84,13 @@ class LoggerManager {
           const context = message.data.find(value => value && typeof value === 'object' && 'taskId' in value)
           const taskId = context && (typeof context.taskId === 'string' || typeof context.taskId === 'number')
             ? String(context.taskId) : undefined
+          const taskName = context && typeof context.taskName === 'string' ? context.taskName : undefined
           const text = formatWithOptions({ depth: 5, colors: false }, ...message.data)
           files.write(
             category,
             `[${localLogDate(date)} ${time}.${String(date.getMilliseconds()).padStart(3, '0')}] [${message.level}] [${scope}] [pid:${process.pid}] ${text}`,
             taskId,
+            taskName,
           )
         },
         { level: 'info' as const, transforms: [] },

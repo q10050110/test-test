@@ -188,6 +188,77 @@ test('an empty category result completes without opening any OZON page', async (
   assertReleased(f.calls)
 })
 
+test('category list logs record request filters, response counts and IDs, and the pagination stop reason', async () => {
+  const f = fixture({ isUseCategorySelect: 0, categoryIds: [123], soldCountMin: 5 }, false)
+  const records: any[] = []
+  f.deps.log.info = (label: string, data: any) => records.push({ label, ...data })
+  f.deps.request = async config => {
+    if (!config.url?.includes('getReMaiData')) return {}
+    config.data.token = 'do-not-log-token'
+    return { code: 0, message: 'ok', data: { list: [{ _id: '1' }], total: 1, lastSortValues: ['cursor-1'] } }
+  }
+  const result = await f.collection.run()
+  assert.equal(result.status, 'completed')
+  const request = records.find(record => record.label === '分类商品列表请求:')!
+  assert.equal(request.taskId, f.task._id)
+  assert.equal(request.taskName, f.task.taskName)
+  assert.equal(request.pageNo, 1)
+  assert.equal(request.pageSize, 30)
+  assert.deepEqual(request.query.categories, [123])
+  assert.equal(request.query.soldCountMin, 5)
+  const response = records.find(record => record.label === '分类商品列表响应:')!
+  assert.equal(response.returnedCount, 1)
+  assert.equal(response.total, 1)
+  assert.deepEqual(response.goodsIds, ['1'])
+  assert.deepEqual(response.lastSortValues, ['cursor-1'])
+  assert.ok(response.elapsedMs >= 0)
+  assert.equal(records.find(record => record.label === '分类商品列表获取结束:')!.reason, '已到最后一页')
+  assert.equal(JSON.stringify(records).includes('do-not-log-token'), false)
+  assertReleased(f.calls)
+})
+
+test('category logs distinguish missing product data from an empty array without changing successful completion', async () => {
+  for (const data of [undefined, null, {}, { total: 30 }, { list: [], total: 0 }]) {
+    const f = fixture({ isUseCategorySelect: 0 }, false)
+    const records: any[] = []
+    f.deps.log.info = (label: string, record: any) => records.push({ label, ...record })
+    f.deps.request = async config => config.url?.includes('getReMaiData') ? { code: 0, data } : {}
+    const result = await f.collection.run()
+    assert.equal(result.status, 'completed')
+    assert.equal(result.progress.totalCount, 0)
+    const response = records.find(record => record.label === '分类商品列表响应:')!
+    assert.equal(response.listType, data && 'list' in data ? 'array' : 'undefined')
+    assert.equal(response.returnedCount, data && 'list' in data ? 0 : null)
+    const stop = records.find(record => record.label === '分类商品列表获取结束:')!
+    assert.equal(stop.reason, '接口未返回商品，结束分类分页')
+    assert.equal(stop.listPresent, Boolean(data && 'list' in data))
+    assert.equal(stop.savedCount, 0)
+    assertReleased(f.calls)
+  }
+})
+
+test('category list request failures are logged and rethrow the original failure', async () => {
+  const f = fixture({ isUseCategorySelect: 0 }, false)
+  const records: any[] = []
+  f.deps.log.info = (label: string, data: any) => records.push({ label, ...data })
+  f.deps.log.warn = (label: string, data: any) => records.push({ label, ...data })
+  f.deps.request = async config => {
+    if (config.url?.includes('getReMaiData')) throw new Error('category connection timeout')
+    return {}
+  }
+  await assert.rejects(f.collection.run(), (error: any) =>
+    error instanceof CollectionRunError && error.result.status === 'failed' && error.result.error === 'category connection timeout')
+  const failure = records.find(record => record.label === '分类商品列表请求失败:')!
+  assert.equal(failure.taskId, f.task._id)
+  assert.equal(failure.taskName, f.task.taskName)
+  assert.equal(failure.pageNo, 1)
+  assert.equal(failure.message, 'category connection timeout')
+  assert.equal(failure.cancelled, false)
+  assert.ok(failure.elapsedMs >= 0)
+  assert.equal(records.some(record => record.label === '分类商品列表响应:'), false)
+  assertReleased(f.calls)
+})
+
 test('business logs contain exactly one terminal result per product and UI progress updates stay separate', async () => {
   const f = fixture({ targetCount: 100 }, false)
   const records: any[] = [], events: any[] = []

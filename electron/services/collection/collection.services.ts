@@ -477,6 +477,14 @@ export class Collection {
     while (!this.targetReached) {
       await this.waitForProducerCapacity()
       await pace()
+      const listStartedAt = performance.now()
+      const listLogContext = {
+        taskId: this.task._id, taskName: this.task.taskName,
+        pageNo: this.query.pageNo, pageSize: this.query.pageSize,
+      }
+      this.deps.log.info('分类商品列表请求:', {
+        ...listLogContext, url: '/api/goods/hotSales/v2/ozon/getReMaiData', query: { ...this.query },
+      })
       const { data } = await this.productionScope.run(
         (signal) =>
           this.deps.request({
@@ -486,7 +494,28 @@ export class Collection {
             signal,
           }),
         this.deps.timing?.operation ?? 30_000, '获取分类商品',
-      )
+      ).then(response => {
+        const responseData = response?.data
+        const responseList = responseData?.list
+        this.deps.log.info('分类商品列表响应:', {
+          ...listLogContext, elapsedMs: Math.round(performance.now() - listStartedAt),
+          code: response?.code, message: response?.message,
+          dataType: responseData === null ? 'null' : Array.isArray(responseData) ? 'array' : typeof responseData,
+          dataKeys: responseData && typeof responseData === 'object' ? Object.keys(responseData) : [],
+          listType: responseList === null ? 'null' : Array.isArray(responseList) ? 'array' : typeof responseList,
+          returnedCount: Array.isArray(responseList) ? responseList.length : null,
+          total: responseData?.total ?? null,
+          lastSortValues: responseData?.lastSortValues ?? null,
+          goodsIds: Array.isArray(responseList) ? responseList.map(goods => goods?._id ?? goods?.id) : [],
+        })
+        return response
+      }, error => {
+        this.deps.log.warn('分类商品列表请求失败:', {
+          ...listLogContext, elapsedMs: Math.round(performance.now() - listStartedAt),
+          message: this.errorMessage(error), cancelled: this.productionScope.signal.aborted,
+        })
+        throw error
+      })
       this.scope.check()
       const list = data?.list || []
       this.query.maxPage = Math.ceil((data?.total || 0) / this.query.pageSize)
@@ -515,7 +544,16 @@ export class Collection {
         if (this.targetReached) return
         this.producers?.addTask([{ id: `detail:${goods._id}`, kind: 'detail', goods }])
       }
-      if (!list.length || this.query.pageNo >= this.query.maxPage) break
+      if (!list.length || this.query.pageNo >= this.query.maxPage) {
+        this.deps.log.info('分类商品列表获取结束:', {
+          ...listLogContext,
+          reason: !list.length ? '接口未返回商品，结束分类分页' : '已到最后一页',
+          listPresent: Array.isArray(data?.list), returnedCount: list.length,
+          total: data?.total ?? null, maxPage: this.query.maxPage,
+          discovered: this.discovered, processing: this.processing.size, savedCount: this.targetData,
+        })
+        break
+      }
       this.query.pageNo++
     }
   }
