@@ -61,6 +61,28 @@ test('base-data request errors preserve the original network or API reason', asy
   }
 })
 
+test('WB filtering retains collected identities, native packaging units and metadata when generic fields are empty', async () => {
+  request = async config => config.url.includes('translateText') ? { data: '中文名' } : { data: [{
+    id: '123', spuId: null, formData: '', name: '', image: null, category: '', ratingCount: null,
+    weight: 1200, length: 300, myProfit: 0, myActualProfitPercent: 0, fbsPrice: 0, resMoney: 100,
+  }] }
+  const result = await new DataProcessService('WB').getDetailData({ taskId: 'wb', reqDatas: [{
+    id: '123', spuId: '900', formData: 'compressed-spu', name: 'Название', image: 'main.webp',
+    category: 'Категория', ratingCount: 0, weight: 1.2, length: 30, skuCount: 2,
+  }] })
+  assert.equal(result[0].spuId, '900')
+  assert.equal(result[0].formData, 'compressed-spu')
+  assert.equal(result[0].weight, 1.2)
+  assert.equal(result[0].length, 30)
+  assert.equal(result[0].name, 'Название')
+  assert.equal(result[0].image, 'main.webp')
+  assert.equal(result[0].category, 'Категория')
+  assert.equal(result[0].ratingCount, 0)
+  assert.equal(result[0].nameZh, '中文名')
+  assert.equal(result[0].myProfit, 0)
+  assert.equal(result[0].myActualProfitPercent, 0)
+})
+
 test('malformed successful base-data responses remain processing errors', async () => {
   request = async () => ({ data: { unexpected: 'object instead of array' } })
   await assert.rejects(new DataProcessService().getBaseData([{ id: '1' }]), error => {

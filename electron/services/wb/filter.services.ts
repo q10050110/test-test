@@ -1,7 +1,9 @@
 import type { Task } from '../collection/type.js'
+import { wbPricingForForm } from './task-settings.js'
 
 /** 列表阶段只筛选已知字段，包装条件在详情补齐后严格校验。 */
 export function filterWbGoods(data: any[], task: Task, detail: boolean) {
+  const pricing = wbPricingForForm(task)
   const ranges = [
     ['price', task.salePriceMin, task.salePriceMax],
     ['rating', task.ratingMin, task.ratingMax],
@@ -12,8 +14,8 @@ export function filterWbGoods(data: any[], task: Task, detail: boolean) {
           ['length', task.packageLengthMin, task.packageLengthMax],
           ['width', task.packageWidthMin, task.packageWidthMax],
           ['height', task.packageHeightMin, task.packageHeightMax],
-          ...(task.pricingMode === 'filter'
-            ? [['myActualProfitPercent', task.targetProfitPercent, task.targetProfitPercentMax]]
+          ...(pricing.pricingMode === 'filter'
+            ? [['myActualProfitPercent', pricing.profitMin, pricing.profitMax]]
             : []),
         ]
       : []),

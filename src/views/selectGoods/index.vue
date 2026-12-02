@@ -132,6 +132,7 @@ watch(() => appStore.platform, () => {
   configList.value = []
   getShopList()
   getConfigList()
+  getLogisticsSimpleList()
   if (!isWb.value && !categoryList.value.length) getCategoryList()
   nextTick(getRunningTask)
 })
@@ -289,10 +290,19 @@ const getCategoryList = async () => {
 }
 // 获取物流信息
 const logisticsSimpleList = ref<LogisticsSimpleList>([])
+let logisticsRequest = 0
 const getLogisticsSimpleList = async () => {
-  const { data, code } = await window.electronAPI.invoke<any>('get-logistics-list', {})
-  if (code !== 400) return
-  logisticsSimpleList.value = data
+  const version = ++logisticsRequest
+  logisticsSimpleList.value = []
+  try {
+    const { data, code, message } = await window.electronAPI.invoke<any>('get-logistics-list', { platform: appStore.platform })
+    if (version !== logisticsRequest) return
+    if (code !== 400) return feedback.error(message || '获取物流失败')
+    logisticsSimpleList.value = data
+  } catch (error) {
+    if (version === logisticsRequest)
+      feedback.error(error instanceof Error ? error.message : '获取物流失败')
+  }
 }
 getLogisticsSimpleList()
 
@@ -303,23 +313,39 @@ const formatDate = (date: string) => {
 
 // 获取店铺信息
 const shopList = ref<ShopList>([])
+let shopRequest = 0
 const getShopList = async () => {
+  const version = ++shopRequest
   const platform = appStore.platform
-  const { data, code } = await window.electronAPI.invoke<any>('get-shop-list', { platform })
-  if (platform !== appStore.platform) return
-  if (code !== 400) return
-  shopList.value = data
+  shopList.value = []
+  try {
+    const { data, code, message } = await window.electronAPI.invoke<any>('get-shop-list', { platform })
+    if (version !== shopRequest || platform !== appStore.platform) return
+    if (code !== 400) return feedback.error(message || '获取店铺失败')
+    shopList.value = data
+  } catch (error) {
+    if (version === shopRequest && platform === appStore.platform)
+      feedback.error(error instanceof Error ? error.message : '获取店铺失败')
+  }
 }
 getShopList()
 
 // 获取配置信息
 const configList = ref<ConfigList>([])
+let configRequest = 0
 const getConfigList = async () => {
+  const version = ++configRequest
   const platform = appStore.platform
-  const { data, code } = await window.electronAPI.invoke<any>('get-config-list', { platform })
-  if (platform !== appStore.platform) return
-  if (code !== 400) return
-  configList.value = data.data
+  configList.value = []
+  try {
+    const { data, code, message } = await window.electronAPI.invoke<any>('get-config-list', { platform })
+    if (version !== configRequest || platform !== appStore.platform) return
+    if (code !== 400) return feedback.error(message || '获取上架配置失败')
+    configList.value = data.data
+  } catch (error) {
+    if (version === configRequest && platform === appStore.platform)
+      feedback.error(error instanceof Error ? error.message : '获取上架配置失败')
+  }
 }
 getConfigList()
 // 导出表格

@@ -8,6 +8,9 @@ import dayjs from 'dayjs'
 import { runInNewContext } from 'node:vm'
 import { taskPlatform, type CollectionPlatform } from './platform.js'
 import { wbUploadSkus } from '../wb/data.services.js'
+import { toWbPickRecord } from '../wb/record.services.js'
+import { formatWbCollection, type WbAttribute } from '../wb/collection-format.services.js'
+import { mapConcurrent } from '../common/concurrent-map.services.js'
 let configList: ConfigList = []
 let shopList: ShopData[] = []
 let rate: any = null
@@ -15,16 +18,18 @@ let rate: any = null
 /**
  * 获取物流
  */
-export const getLogisticsList = async () => {
+export const getLogisticsList = async (platform: CollectionPlatform = 'OZON') => {
   try {
     const res = await request({
-      url: '/api/auto/other/getLogisticsSimple',
+      url: platform === 'WB' ? '/api/other/pricer/getWbLogistics' : '/api/auto/other/getLogisticsSimple',
       method: 'post',
       data: {},
     })
     return {
       code: 400,
-      data: res.data,
+      data: platform === 'WB'
+        ? res.data.map((item: { _id: string; name: string }) => ({ label: item.name, value: item._id, icon: '' }))
+        : res.data,
       message: '获取成功',
     }
   } catch (error) {
@@ -39,16 +44,23 @@ export const getLogisticsList = async () => {
  * 获取列表
  */
 export const getShopList = async (platform: CollectionPlatform = 'OZON') => {
-  const user = operationStore.get('user')
   try {
+    const user = operationStore.get('user')
+    if (platform === 'WB' && !user?._id) throw new Error('请先登录')
     const res = await request({
-      url: '/api/other/shop/getShopList',
+      url: platform === 'WB' ? '/api/other/shop/getAllShopList' : '/api/other/shop/getShopList',
       method: 'post',
-      data: {},
+      data: platform === 'WB' ? {
+        platform, nameAndClientId: '', status: null, account_ids: [user._id], pageNo: 1, pageSize: 99999,
+      } : {},
     })
-    const data = res.data.filter(
-      (item: any) => item.platform === platform && item.account_id === user._id,
-    )
+    const rows = platform === 'WB' ? res.data?.list : res.data
+    if (!Array.isArray(rows)) throw new Error('店铺列表数据格式异常')
+    const data = platform === 'WB'
+      ? rows.filter((item: any) => (!item.platform || item.platform === platform) &&
+        (!item.account_id || item.account_id === user._id))
+        .map((item: any) => ({ ...item, platform }))
+      : rows.filter((item: any) => item.platform === platform && item.account_id === user._id)
     shopList = [...shopList.filter((item: any) => item.platform !== platform), ...data]
     return {
       code: 400,
@@ -56,6 +68,7 @@ export const getShopList = async (platform: CollectionPlatform = 'OZON') => {
       message: '获取成功',
     }
   } catch (error) {
+    if (platform === 'WB') shopList = shopList.filter((item: any) => item.platform !== platform)
     return {
       code: 500,
       message: '获取失败！',
@@ -69,21 +82,27 @@ export const getShopList = async (platform: CollectionPlatform = 'OZON') => {
 export const getConfigList = async (platform: CollectionPlatform = 'OZON') => {
   try {
     const user = operationStore.get('user')
+    if (platform === 'WB' && !user?._id) throw new Error('请先登录')
     const res = await request({
       url: '/api/goods/upGoodsConfig/getConfig',
       method: 'post',
-      data: {},
+      data: platform === 'WB' ? { platform, pageNo: 1, pageSize: 99999999 } : {},
     })
-    res.data.data = res.data.data.filter(
-      (item: any) => item.platform === platform && item.user_id === user._id,
-    )
-    configList = [...configList.filter(item => item.platform !== platform), ...res.data.data]
+    const rows = Array.isArray(res.data) ? res.data : res.data?.data
+    if (!Array.isArray(rows)) throw new Error('上架配置数据格式异常')
+    const data = platform === 'WB'
+      ? rows.filter((item: any) => (!item.platform || item.platform === platform) &&
+        (!item.user_id || item.user_id === user._id))
+        .map((item: any) => ({ ...item, platform }))
+      : rows.filter((item: any) => item.platform === platform && item.user_id === user._id)
+    configList = [...configList.filter(item => item.platform !== platform), ...data]
     return {
       code: 400,
-      data: res.data,
+      data: { ...(Array.isArray(res.data) ? {} : res.data), data },
       message: '获取成功',
     }
   } catch (error) {
+    if (platform === 'WB') configList = configList.filter(item => item.platform !== platform)
     return {
       code: 500,
       message: '获取失败！',
@@ -206,7 +225,7 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
     has_brand: config ? config?.brands : platform === 'WB' ? false : 126745801,
     img_order_type: config ? config.imgOrder : 0,
     is_ai: config ? config?.is_ai : false,
-    is_compress: true,
+    is_compress: platform !== 'WB',
     is_down_fx: config ? config?.infringement : false,
     stock: config ? undefined : task.stock,
     up_goods_type: 0,
@@ -245,7 +264,7 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
 
     const params = {
       ...baseParams,
-      goods: compressData(chunk),
+      goods: platform === 'WB' ? chunk : compressData(chunk),
     }
     const res = await batchUpGoods(params, signal, platform)
     if (res?.code !== 0) {
@@ -262,6 +281,7 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
 const saveData = async (data: { taskId: string; datas: any[] }, signal?: AbortSignal) => {
   signal?.throwIfAborted()
   try {
+    console.log(data, '秋咪秋咪~~~')
     const res = await request<
       { code: number; data: { newCount: number }; message: string },
       { code: number; data: { newCount: number }; message: string }
@@ -282,12 +302,25 @@ const saveData = async (data: { taskId: string; datas: any[] }, signal?: AbortSi
   }
 }
 
-export const autoSaveData = async (data: { taskId: string; datas: any[] }, signal?: AbortSignal) => {
+export const autoSaveData = async (data: { taskId: string; datas: any[]; platform?: CollectionPlatform }, signal?: AbortSignal) => {
   const datas = [...data.datas]
   let newCount = 0
   while (datas.length > 0) {
     signal?.throwIfAborted()
-    const chunk = datas.splice(0, 1000)
+    const chunk = await mapConcurrent(datas.splice(0, 1000), 8, async (item, _index, active) => {
+      if ((data.platform ?? taskPlatform(item)) !== 'WB') return item
+      const skus = wbUploadSkus(item)
+      const subjectID = skus[0]?.subject_id
+      if (!subjectID) throw new Error('WB 商品缺少类目 ID，无法封装采集属性')
+      const res = await request<{ code: number; data: WbAttribute[] }, { code: number; data: WbAttribute[] }>({
+        url: '/api/goods/batchUpGoods/wb/getAttrBySubjectID',
+        method: 'post', signal: active, data: { subjectID },
+      })
+      active.throwIfAborted()
+      if (!Array.isArray(res.data) || (res.code != null && res.code !== 0))
+        throw new Error('WB 类目属性返回异常，未保存不完整的商品数据')
+      return toWbPickRecord(item, formatWbCollection(skus, res.data, item))
+    }, signal)
     const { code, message, data: apiData } = await saveData({ taskId: data.taskId, datas: chunk }, signal)
     if (code) {
       log.error('保存数据失败', message)

@@ -13,7 +13,7 @@ import { TaskCancelledError, TaskScope, abortableDelay } from '../common/task-sc
 import { isProductNetworkError } from '../common/ozon-parse.services.js'
 import type { VerificationState } from '../ozon/request-window.services.js'
 import { BaseDataRequestError } from './collection-errors.services.js'
-import { taskPlatform } from './platform.js'
+import { taskPlatform, type CollectionPlatform } from './platform.js'
 import { filterWbGoods } from '../wb/filter.services.js'
 
 const PROCESSING_HIGH_WATERMARK = 20
@@ -84,7 +84,7 @@ export interface CollectionDependencies {
   createServices(onClosed: () => void, tableName: string, onVerification?: (state: VerificationState) => void, task?: Task): CollectionServices
   request(config: AxiosRequestConfig): Promise<any>
   save(
-    data: { taskId: string; datas: any[] },
+    data: { taskId: string; datas: any[]; platform?: CollectionPlatform },
     signal?: AbortSignal,
   ): Promise<{ code: number; count: number; message?: unknown }>
   upload(task: Task, goods: Map<string, any>, signal?: AbortSignal): Promise<string>
@@ -815,7 +815,7 @@ export class Collection {
       reservation = await this.reserveSave(scope)
       if (!reservation) return
       const { code, count, message } = await this.runProductStage('商品保存接口', () => scope.run(inner => this.deps.save(
-        { taskId: this.task._id, datas: [goods] }, inner,
+        { taskId: this.task._id, datas: [goods], ...(taskPlatform(this.task) === 'WB' ? { platform: 'WB' as const } : {}) }, inner,
       ), this.deps.timing?.operation ?? 30_000, '商品保存'), goods.id)
       signal.throwIfAborted()
       if (code) {

@@ -112,7 +112,16 @@ export class DataProcessService {
       let item = res.data?.[0]
       if (!item) return []
       if (this.platform === 'WB') {
-        item = { ...reqDatas.find(goods => String(goods.id) === String(item.id)), ...item, platform: 'WB' }
+        const original = reqDatas.find(goods => String(goods.id) === String(item.id))
+        item = { ...original, ...item, platform: 'WB' }
+        // 采集身份、明细和包装仍使用原始 WB 数据及 cm/kg 单位。
+        // 通用筛选接口返回的空展示字段不能覆盖已经采集到的值。
+        for (const key of ['id', 'spuId', 'formData', 'skuCount', 'missingSkuCount', 'weight', 'length', 'width', 'height']) {
+          if (original?.[key] != null && original[key] !== '') item[key] = original[key]
+        }
+        for (const key of ['url', 'image', 'name', 'category', 'brand', 'price', 'rating', 'ratingCount']) {
+          if ((item[key] == null || item[key] === '') && original?.[key] != null) item[key] = original[key]
+        }
         item.nameZh = await this.getChineseName(item.name, signal)
         signal?.throwIfAborted()
         return [item]

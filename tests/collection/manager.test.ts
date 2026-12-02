@@ -140,6 +140,50 @@ test('WB manager rejects URLs without the required prefix before contacting back
   await assert.rejects(manager.addTask({ platform: 'WB', targetUrl: 'https://www.ozon.ru' }), /https:\/\/www\.wildberries\.ru\//)
 })
 
+test('task create and edit submit the WB profit-range contract, preserving zero and removing obsolete fields', async () => {
+  const { manager } = setup()
+  const calls: any[] = []
+  request = async config => { calls.push(config); return { data: { taskId: 'wb-range' } } }
+  try {
+    const task = { platform: 'WB', taskName: 'WB range', targetUrl: 'https://www.wildberries.ru/', pricingMode: 'filter', targetProfitPercent: 0, targetProfitPercentMax: 30 }
+    await manager.addTask(task)
+    await manager.addTask({ ...task, _id: 'wb-range', profitMin: 5, profitMax: 20 })
+    for (const [index, call] of calls.entries()) {
+      assert.equal(call.data.platform, 'WB')
+      assert.equal(call.data.basePriceType, 'profitRange')
+      assert.equal(call.data.profitMin, index ? 5 : 0)
+      assert.equal(call.data.profitMax, index ? 20 : 30)
+      assert.equal(call.data.myProfitPercent, null)
+      assert.equal('targetProfitPercent' in call.data, false)
+      assert.equal('targetProfitPercentMax' in call.data, false)
+    }
+    assert.match(calls[0].url, /createTask$/)
+    assert.match(calls[1].url, /editTask$/)
+  } finally { await manager.stopAllTasks() }
+})
+
+test('legacy OZON creation and both platform list queries always include platform', async () => {
+  const { manager } = setup()
+  const calls: any[] = []
+  request = async config => {
+    calls.push(config)
+    return { data: config.url.endsWith('getTaskList') ? { list: [], total: 0 } : { taskId: 'ozon-new' } }
+  }
+  try {
+    await manager.addTask({ taskName: 'OZON', basePriceType: 'originSale', targetProfitPercent: 15 })
+    assert.equal(calls[0].data.platform, 'OZON')
+    assert.equal(calls[0].data.basePriceType, 'originSale')
+    assert.equal(calls[0].data.targetProfitPercent, 15)
+    for (const platform of ['WB', 'OZON', undefined]) {
+      await manager.getAllTasks({ pageNo: 2, pageSize: 10, platform })
+      const call = calls.at(-1)
+      assert.equal(call.data.platform, platform ?? 'OZON')
+      assert.equal(call.data.pageNo, 2)
+      assert.equal(call.data.pageSize, 10)
+    }
+  } finally { await manager.stopAllTasks() }
+})
+
 test('manager starts four tasks together and queues the fifth until a slot is released', async () => {
   const { manager, add } = setup(4)
   const ids = ['a', 'b', 'c', 'd', 'e']

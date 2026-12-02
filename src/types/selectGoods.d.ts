@@ -18,6 +18,8 @@ export type Task = {
   platform?: 'OZON' | 'WB'
   pricingMode?: 'filter' | 'preset'
   targetProfitPercentMax?: number
+  profitMin?: number
+  profitMax?: number
   sourceServices?: string[]
   _id?: string
   taskStatus?: TaskStatus
@@ -85,7 +87,7 @@ export type Task = {
   expendType: boolean
   expendShopCount?: number
   autoResult?: string
-  basePriceType?: 'originSale' | 'followMin'
+  basePriceType?: 'originSale' | 'followMin' | 'profitRange'
   rejustType?: 'precent' | 'fixed'
   rejustValue?: number
   upMode?: 1 | 2

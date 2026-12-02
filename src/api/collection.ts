@@ -1,11 +1,11 @@
 import type { Params, Response } from '@/types/index'
 import request from '@/utils/request'
 import type { TaskList, Task, LogisticsSimpleList } from '@/types/selectGoods'
-export const getTaskListAPI = (data: Params) =>
+export const getTaskListAPI = (data: Params & { platform?: 'OZON' | 'WB' }) =>
   request<Response<TaskList>, Response<TaskList>>({
     url: '/auto/autoTask/getTaskList',
     method: 'post',
-    data,
+    data: { ...data, platform: data.platform ?? 'OZON' },
   })
 
 export const getTaskDetailAPI = (data: { taskId: string; token: string }) =>
@@ -19,7 +19,7 @@ export const createTaskAPI = (data: Task) =>
   request<Response<null>, Response<null>>({
     url: '/auto/autoTask/createTask',
     method: 'post',
-    data,
+    data: { ...data, platform: data.platform ?? 'OZON' },
   })
 
 export const editTaskAPI = (data: Task) =>

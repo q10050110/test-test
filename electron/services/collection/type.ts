@@ -19,6 +19,8 @@ export interface Task {
   platform?: 'OZON' | 'WB'
   pricingMode?: 'filter' | 'preset'
   targetProfitPercentMax?: number
+  profitMin?: number
+  profitMax?: number
   sourceServices?: string[]
   _id: string
   taskStatus: TaskStatus
@@ -82,7 +84,7 @@ export interface Task {
   aiSelectType: number
   expendType: boolean
   expendShopCount: number
-  basePriceType?: 'originSale' | 'followMin'
+  basePriceType?: 'originSale' | 'followMin' | 'profitRange'
   rejustType?: 'precent' | 'fixed'
   rejustValue?: number
   upMode?: 1 | 2 // 老模式：1 新模式：2

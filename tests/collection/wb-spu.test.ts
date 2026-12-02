@@ -63,6 +63,7 @@ test('WB export structure groups listing SKUs by imt_id, expands color cycles an
   const rows = await loader.load([listCard('123'), listCard('124')], signal())
   assert.equal(rows.length, 1)
   const row = rows[0]!
+  assert.equal(typeof row.formData, 'object')
   assert.equal(row.spuId, '900')
   assert.equal(row.id, '123')
   assert.equal(row.skuCount, 2)

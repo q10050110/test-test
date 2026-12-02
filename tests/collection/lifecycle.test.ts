@@ -139,6 +139,8 @@ test('WB uses the page pipeline even with legacy category/AI settings and forwar
   deps.createServices = (_closed, _name, _verification, input) => { assert.equal(input, task); return services }
   services.data.aiFilterData = async () => { throw new Error('WB must not use OZON AI') }
   services.data.getDetailData = async (params: any) => { assert.equal(params.platform, 'WB'); return params.reqDatas }
+  const save = deps.save
+  deps.save = (data, signal) => { assert.equal(data.platform, 'WB'); return save(data, signal) }
   const result = await collection.run()
   assert.equal(result.status, 'completed')
   assert.equal(saved.length, 1)

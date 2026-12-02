@@ -24,7 +24,7 @@ export interface WbExportRow extends WbListCard {
   salesDynamics?: number
   skuCount: number
   missingSkuCount: number
-  formData: string
+  formData: WbCollectedData | string
 }
 export interface WbCollectedData {
   collect_type: 'WB'
@@ -36,12 +36,13 @@ export interface WbCollectedData {
 }
 export const encodeWbFormData = (data: WbCollectedData) =>
   deflateSync(JSON.stringify(data)).toString('base64')
-export const decodeWbFormData = (data: string): WbCollectedData =>
-  JSON.parse(inflateSync(Buffer.from(data, 'base64')).toString('utf8'))
+// 兼容旧版本的本地结果；新采集直接使用对象，不再压缩。
+export const decodeWbFormData = (data: string | WbCollectedData): WbCollectedData =>
+  typeof data === 'string' ? JSON.parse(inflateSync(Buffer.from(data, 'base64')).toString('utf8')) : data
 export function wbUploadSkus(row: WbExportRow) {
   const payload = decodeWbFormData(row.formData)
   if (
-    payload.collect_type !== 'WB' ||
+    !payload || payload.collect_type !== 'WB' ||
     String(payload.imt_id) !== String(row.spuId) ||
     !Array.isArray(payload.goods_arr) ||
     !payload.goods_arr.length
@@ -290,14 +291,14 @@ export class WbSpuLoader {
         ...representative.dimensions,
         skuCount: goods_arr.length,
         missingSkuCount: missing_sku_ids.length,
-        formData: encodeWbFormData({
+        formData: {
           collect_type: 'WB',
           collect_url: card.url,
           currency_code: 'RUB',
           imt_id: spuId,
           goods_arr,
           ...(missing_sku_ids.length ? { missing_sku_ids } : {}),
-        }),
+        },
       })
     }
     return rows

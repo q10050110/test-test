@@ -274,7 +274,7 @@ export const collectionIpc = (win: BrowserWindow) => {
 
   // 获取物流
   ipcMain.handle('get-logistics-list', async (event, params) => {
-    return await getLogisticsList()
+    return await getLogisticsList(taskPlatform(params ?? {}))
   })
 
   // 获取店铺

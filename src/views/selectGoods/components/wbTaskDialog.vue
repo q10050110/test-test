@@ -3,6 +3,7 @@ import type { FormInstance } from 'ant-design-vue'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { Task, ShopList, ConfigList, LogisticsSimpleList } from '@/types/selectGoods'
 import { isWbListUrl } from '../../../../electron/services/collection/platform'
+import { wbPricingForForm, wbPricingPayload } from '../../../../electron/services/wb/task-settings'
 import feedback from '@/utils/feedback'
 
 const props = defineProps<{
@@ -58,7 +59,7 @@ const cancelHandle = () => {
   formRef.value?.clearValidate()
 }
 const openDialog = () => {
-  formData.value = { ...defaults(), ...formData.value, platform: 'WB' }
+  formData.value = { ...defaults(), ...formData.value, ...wbPricingForForm(formData.value), platform: 'WB' }
   open.value = true
 }
 const saveOldFormdata = () => {}
@@ -86,7 +87,7 @@ const saveHandle = async (execute: boolean) => {
     return feedback.error('网址必须以 https://www.wildberries.ru/ 开头')
   for (const range of [
     ...ranges,
-    { label: '利润率', min: 'targetProfitPercent', max: 'targetProfitPercentMax' },
+    ...(formData.value.pricingMode === 'filter' ? [{ label: '利润率', min: 'profitMin', max: 'profitMax' }] : []),
   ]) {
     const min = rangeData.value[range.min],
       max = rangeData.value[range.max]
@@ -122,9 +123,7 @@ const saveHandle = async (execute: boolean) => {
       categoryIds: [],
       expendType: false,
       upMode: 1,
-      ...(formData.value.pricingMode === 'filter'
-        ? { myProfitPercent: null }
-        : { targetProfitPercent: null, targetProfitPercentMax: null }),
+      ...wbPricingPayload(formData.value),
       ...(mode.value
         ? { upDataConfigId: null }
         : { client_id: null, warehouse_id: null, stock: null }),
@@ -330,14 +329,14 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                   <a-form-item v-if="formData.pricingMode === 'filter'" label="利润率区间"
                     ><div class="range-input-wrapper">
                       <a-input-number
-                        v-model:value="formData.targetProfitPercent"
+                        v-model:value="formData.profitMin"
                         :min="0"
                         :max="100"
                         addon-after="%"
                         placeholder="最低利润率"
                       /><span class="separator">至</span
                       ><a-input-number
-                        v-model:value="formData.targetProfitPercentMax"
+                        v-model:value="formData.profitMax"
                         :min="0"
                         :max="100"
                         addon-after="%"

@@ -1,0 +1,180 @@
+{
+  "taskId": "wb-task-id",
+  "datas": [
+    {
+      "platform": "WB",
+      "id": "12345678",
+      "spuId": "90001",
+      "url": "https://www.wildberries.ru/catalog/12345678/detail.aspx",
+      "image": "https://example.com/12345678/1.webp",
+      "name": null,
+      "nameZh": "商品中文名称",
+      "category": "类目名称",
+      "brand": "品牌",
+      "price": 694,
+      "rating": 4.8,
+      "ratingCount": 120,
+      "length": 300,
+      "width": 200,
+      "height": 100,
+      "weight": 200,
+      "skuCount": 2,
+      "missingSkuCount": 0,
+      "1688link": "https://detail.1688.com/offer/12345678.html",
+      "cover2": "https://example.com/source.webp",
+      "sourcePrice": 16,
+      "sourceRemark": "货源备注",
+      "internalExpress": "wb-logistics-id",
+      "rubExpressPrice": 2,
+      "resMoney": 100,
+      "myProfit": 59,
+      "myActualProfitPercent": 59,
+      "fbsPrice": 5,
+      "fbsPercent": 5,
+      "logisticsMoney": 15,
+      "elsePrice": 3,
+      "link": "https://www.wildberries.ru/catalog/12345678/detail.aspx",
+      "cover": "https://example.com/12345678/1.webp",
+      "cover3": "https://example.com/12345678/1.webp",
+      "nameLabel": "商品原文名称A",
+      "chineseName": "商品中文名称",
+      "category3": "类目名称",
+      "sku": "12345678",
+      "reviewCountLabel": 120,
+      "images": [],
+      "goods_source_url": "https://detail.1688.com/offer/12345678.html",
+      "goods_source_remark": "货源备注",
+      "goods_purchase_cost": 16,
+      "goods_id": "12345678",
+      "skus": [
+        {
+          "14177449": [
+            "черный"
+          ],
+          "primary_image": "https://example.com/12345678/1.webp",
+          "images": [
+            "https://example.com/12345678/2.webp"
+          ],
+          "goods_id": "12345678",
+          "sizes_table": [
+            {
+              "wbSize": "M",
+              "techSize": "40",
+              "price": "694 ₽"
+            }
+          ],
+          "nmID": 12345678,
+          "weight": 0.2,
+          "origin_price": "694 ₽",
+          "create_sku_id": "5deb66bc585b4fc19f686497f340e55e",
+          "name": "商品原文名称A"
+        },
+        {
+          "14177449": [
+            "синий"
+          ],
+          "primary_image": "https://example.com/12345679/1.webp",
+          "images": [
+            "https://example.com/12345679/2.webp"
+          ],
+          "goods_id": "12345679",
+          "sizes_table": [
+            {
+              "wbSize": "M",
+              "techSize": "40",
+              "price": "694 ₽"
+            }
+          ],
+          "nmID": 12345679,
+          "weight": 0.2,
+          "origin_price": "694 ₽",
+          "create_sku_id": "d515e2d08fd0473ba69317e5882821ff",
+          "name": "商品原文名称B"
+        }
+      ],
+      "collect_type": "WB",
+      "collect_url": "https://www.wildberries.ru/catalog/12345678/detail.aspx",
+      "formData": {
+        "115032": [
+          "унисекс"
+        ],
+        "imtID": 90001,
+        "subject_id": [
+          723,
+          1666
+        ],
+        "description": "商品描述",
+        "length": 30,
+        "width": 20,
+        "height": 10
+      },
+      "origin_data": {
+        "skus": [
+          {
+            "14177449": [
+              "черный"
+            ],
+            "primary_image": "https://example.com/12345678/1.webp",
+            "images": [
+              "https://example.com/12345678/2.webp"
+            ],
+            "goods_id": "12345678",
+            "sizes_table": [
+              {
+                "wbSize": "M",
+                "techSize": "40",
+                "price": "694 ₽"
+              }
+            ],
+            "nmID": 12345678,
+            "weight": 0.2,
+            "origin_price": "694 ₽",
+            "create_sku_id": "5deb66bc585b4fc19f686497f340e55e",
+            "name": "商品原文名称A"
+          },
+          {
+            "14177449": [
+              "синий"
+            ],
+            "primary_image": "https://example.com/12345679/1.webp",
+            "images": [
+              "https://example.com/12345679/2.webp"
+            ],
+            "goods_id": "12345679",
+            "sizes_table": [
+              {
+                "wbSize": "M",
+                "techSize": "40",
+                "price": "694 ₽"
+              }
+            ],
+            "nmID": 12345679,
+            "weight": 0.2,
+            "origin_price": "694 ₽",
+            "create_sku_id": "d515e2d08fd0473ba69317e5882821ff",
+            "name": "商品原文名称B"
+          }
+        ],
+        "name": null,
+        "formData": {
+          "115032": [
+            "унисекс"
+          ],
+          "imtID": 90001,
+          "subject_id": [
+            723,
+            1666
+          ],
+          "description": "商品描述",
+          "length": 30,
+          "width": 20,
+          "height": 10
+        },
+        "des": null
+      },
+      "des": null,
+      "up_price": null,
+      "spb_site": "WB"
+    }
+  ]
+}
