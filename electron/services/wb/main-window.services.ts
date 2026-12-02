@@ -5,6 +5,9 @@ import { WbSpuLoader, type WbListCard } from './data.services.js'
 import { acquireWbRequests } from './request-window.services.js'
 import type { VerificationState } from '../ozon/request-window.services.js'
 import { readWbPageState, waitForWbPage } from './page-readiness.services.js'
+import { app } from 'electron'
+import { configureWbBrowser } from './browser-profile.services.js'
+import log from '../../log/business.js'
 
 export class WbWindowService extends BrowserWindowService {
   private readonly lifetime = new AbortController()
@@ -21,6 +24,8 @@ export class WbWindowService extends BrowserWindowService {
     if (!isWbListUrl(url)) throw new Error('网址必须以 https://www.wildberries.ru/ 开头')
     const win = this.createBrowserWindow({ webPreferences: { partition: 'persist:wb-collection' } })
     try {
+      const userAgent = configureWbBrowser(win.webContents, app.getName())
+      log.info('WB 浏览器环境:', { userAgent, chromium: process.versions.chrome, electron: process.versions.electron })
       await this.loadWindow(win, url, {
         event: 'dom-ready',
         signal,

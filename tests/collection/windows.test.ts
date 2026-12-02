@@ -9,7 +9,10 @@ class FakeContents extends EventEmitter {
   }
   destroyed = false
   stopped = false
-  readonly session = {}
+  readonly session = { userAgent: '', setUserAgent(value: string) { this.userAgent = value } }
+  userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 electron_template/1.0.30 Chrome/142.0.7444.61 Electron/39.2.7 Safari/537.36'
+  getUserAgent() { return this.userAgent }
+  setUserAgent(value: string) { this.userAgent = value }
   isDestroyed() {
     return this.destroyed
   }
@@ -60,7 +63,7 @@ const hooks = registerHooks({
       return {
         format: 'module',
         shortCircuit: true,
-        source: 'export const { BrowserWindow, ipcMain } = globalThis.__collectionElectron; export const app = { isPackaged: false }; export const session = { defaultSession: {} };',
+        source: 'export const { BrowserWindow, ipcMain } = globalThis.__collectionElectron; export const app = { isPackaged: false, getName: () => "electron_template" }; export const session = { defaultSession: {} };',
       }
     if (url === 'test:log')
       return {
@@ -77,7 +80,111 @@ const { WindowService } = await import('../../electron/services/collection/1688-
 const { BrowserWindowService } = await import('../../electron/services/common/browser-window.services.js')
 const { MainWindowService: InspectionWindowService } = await import('../../electron/services/inspection/main-window.services.js')
 const { WbWindowService } = await import('../../electron/services/wb/main-window.services.js')
+const { acquireWbRequests } = await import('../../electron/services/wb/request-window.services.js')
 hooks.deregister()
+
+const wbCardUrl = 'https://basket-01.wbcontent.net/vol1/part100/100001/info/ru/card.json'
+
+test('WB CDN card JSON uses the supplied Session without credentials or an extra WB page', async () => {
+  const before = FakeWindow.instances.length
+  const calls: any[] = []
+  const session: any = { async fetch(url: string, options: any) {
+    assert.equal(this, session)
+    calls.push({ url, options })
+    return new Response(JSON.stringify({ nm_id: 100001, imt_id: 90001 }), {
+      headers: { 'content-type': 'application/json' },
+    })
+  } }
+  const requests = acquireWbRequests(session)
+  try {
+    assert.deepEqual(await requests.json(wbCardUrl, new AbortController().signal, data => !!data.imt_id), {
+      nm_id: 100001, imt_id: 90001,
+    })
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, wbCardUrl)
+    assert.equal(calls[0].options.credentials, 'omit')
+    assert.equal(FakeWindow.instances.length, before)
+  } finally { requests.release() }
+})
+
+test('WB missing CDN cards preserve 404 fallback and invalid hosts never reach the network', async () => {
+  let calls = 0
+  const requests = acquireWbRequests({ async fetch() {
+    calls++
+    return new Response('missing', { status: 404 })
+  } } as any)
+  try {
+    assert.equal(await requests.json(wbCardUrl, new AbortController().signal, () => false), undefined)
+    for (const url of [
+      'http://basket-01.wbcontent.net/card.json',
+      'https://basket-01.wbcontent.net.evil.test/card.json',
+      'https://user:password@basket-01.wbcontent.net/card.json',
+      'https://www.wildberries.ru.evil.test/card.json',
+    ]) await assert.rejects(requests.json(url, new AbortController().signal, () => true), /WB 请求地址无效/)
+    assert.equal(calls, 1)
+  } finally { requests.release() }
+})
+
+test('WB CDN cancellation and last-owner release abort network requests without opening a page', async () => {
+  for (const cancel of ['task', 'release']) {
+    const entered = Promise.withResolvers<AbortSignal>()
+    const session: any = { async fetch(_url: string, options: any) {
+      entered.resolve(options.signal)
+      return new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true })
+      })
+    } }
+    const requests = acquireWbRequests(session)
+    const controller = new AbortController()
+    const running = requests.json(wbCardUrl, controller.signal, () => true)
+    const rejected = assert.rejects(running, /cancel WB card|任务已取消/)
+    try {
+      const active = await entered.promise
+      if (cancel === 'task') controller.abort(new Error('cancel WB card'))
+      else requests.release()
+      await rejected
+      assert.equal(active.aborted, true)
+    } finally { requests.release() }
+  }
+})
+
+test('WB CDN HTTP and malformed responses report the endpoint without refreshing site login', async () => {
+  for (const [status, body] of [[403, '<html>denied</html>'], [200, '<html>not JSON</html>'], [200, '{}']] as const) {
+    const before = FakeWindow.instances.length
+    let calls = 0
+    const requests = acquireWbRequests({ async fetch() {
+      calls++
+      return new Response(body, { status, headers: { 'content-type': 'text/html' } })
+    } } as any)
+    try {
+      await assert.rejects(requests.json(wbCardUrl, new AbortController().signal, data => !!data.imt_id), error => {
+        assert.ok(error instanceof Error)
+        assert.ok(error.message.includes(wbCardUrl))
+        assert.ok(error.message.includes(`HTTP ${status}`))
+        return true
+      })
+      assert.equal(calls, 1)
+      assert.equal(FakeWindow.instances.length, before)
+    } finally { requests.release() }
+  }
+})
+
+test('WB CDN network errors retain the failing URL and Chromium error after bounded retries', async () => {
+  let calls = 0
+  const requests = acquireWbRequests({ async fetch() {
+    calls++
+    throw new TypeError('net::ERR_CONNECTION_RESET')
+  } } as any)
+  try {
+    await assert.rejects(requests.json(wbCardUrl, new AbortController().signal, () => true), error => {
+      assert.ok(error instanceof Error)
+      assert.ok(error.message.includes(wbCardUrl))
+      assert.match(error.message, /商品卡片.*ERR_CONNECTION_RESET/)
+      return true
+    })
+    assert.equal(calls, 3)
+  } finally { requests.release() }
+})
 
 test('WB startup keeps the HTTP risk page open and waits for the site to retry before creating request services', async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
@@ -100,6 +207,10 @@ test('WB startup keeps the HTTP risk page open and waits for the site to retry b
     assert.equal(settled, false)
     assert.equal(win.destroyed, false)
     assert.equal(states[0].retryAfterSeconds, 13)
+    assert.equal(win.contents.userAgent.includes('Electron/'), false)
+    assert.equal(win.contents.userAgent.includes('electron_template/'), false)
+    assert.ok(win.contents.userAgent.includes('Chrome/142.0.7444.61'))
+    assert.equal(win.contents.session.userAgent, win.contents.userAgent)
     release.resolve()
     await opening
     assert.equal(states.at(-1).phase, 'ready')

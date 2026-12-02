@@ -1,4 +1,4 @@
-import type { Session } from 'electron'
+import { app, type Session } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { BrowserWindowService } from '../common/browser-window.services.js'
 import { executePageJavaScript } from '../common/page-readiness.services.js'
@@ -11,6 +11,23 @@ import {
 import type { VerificationState } from '../ozon/request-window.services.js'
 import { WB_REFRESH_SCRIPT } from './request-scripts.js'
 import { readWbPageState, waitForWbPage } from './page-readiness.services.js'
+import { configureWbBrowser } from './browser-profile.services.js'
+
+function requestTarget(url: string) {
+  const target = new URL(url)
+  if (
+    target.protocol !== 'https:' ||
+    target.username ||
+    target.password ||
+    target.port ||
+    !(
+      target.hostname === 'www.wildberries.ru' ||
+      /^basket-\d+\.wbcontent\.net$/.test(target.hostname)
+    )
+  )
+    throw new Error('WB 请求地址无效')
+  return target
+}
 
 class WbRequestWindow extends BrowserWindowService implements WbTransport {
   private readonly lifetime = new TaskScope()
@@ -32,6 +49,7 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
               show: false,
               webPreferences: { session: this.session },
             })
+            configureWbBrowser(win.webContents, app.getName())
             await this.loadWindow(win, 'https://www.wildberries.ru/', {
               event: 'dom-ready',
               readyDelayMs: 1000,
@@ -60,13 +78,19 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
     this.opening = opening
     return opening
   }
-  async prepare(signal: AbortSignal) {
+  async prepare(signal: AbortSignal, url: string) {
+    signal.throwIfAborted()
+    // 公共 CDN 商品卡片不依赖 WB 首页或 SDK，会话准备仅用于站内接口。
+    if (requestTarget(url).hostname !== 'www.wildberries.ru') return
     const scope = new TaskScope(signal)
     try {
       await scope.run(() => this.ready(), 0)
     } finally {
       scope.stop()
     }
+  }
+  canRefresh(url: string) {
+    return requestTarget(url).hostname === 'www.wildberries.ru'
   }
   private async evaluate(body: string, signal: AbortSignal) {
     const scope = new TaskScope(AbortSignal.any([signal, this.lifetime.signal]))
@@ -102,28 +126,49 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
     }
   }
   async request(url: string, signal: AbortSignal): Promise<WbResponse> {
-    const target = new URL(url)
-    if (
-      target.protocol !== 'https:' ||
-      !(
-        target.hostname === 'www.wildberries.ru' ||
-        /^basket-\d+\.wbcontent\.net$/.test(target.hostname)
-      )
-    )
-      throw new Error('WB 请求地址无效')
-    return this.evaluate(
-      `
+    const target = requestTarget(url)
+    const native = target.hostname === 'www.wildberries.ru'
+    const active = AbortSignal.any([signal, this.lifetime.signal])
+    active.throwIfAborted()
+    try {
+      if (!native) {
+        // 与插件相同，公共 card.json 不携带账号 Cookie。使用当前 Session 的
+        // Chromium 网络栈读取，避免页面跨域请求被 CORS 或站点 fetch 包装器拦截。
+        const response = await this.session.fetch(url, { credentials: 'omit', signal: active })
+        const text = await response.text()
+        active.throwIfAborted()
+        let data: any
+        try {
+          data = JSON.parse(text)
+        } catch {
+          data = text
+        }
+        return {
+          status: response.status,
+          contentType: response.headers.get('content-type') || '',
+          data,
+        }
+      }
+      return await this.evaluate(
+        `
       const deviceId = localStorage.getItem('wbx__sessionID');
       const response = await fetch(${JSON.stringify(url)}, {
         credentials: 'include', signal: controller.signal,
-        headers: ${target.hostname === 'www.wildberries.ru' ? 'deviceId ? { Deviceid: deviceId } : {}' : '{}'}
+        headers: deviceId ? { Deviceid: deviceId } : {}
       });
       const text = await response.text();
       let data; try { data = JSON.parse(text); } catch { data = text; }
       return { status: response.status, contentType: response.headers.get('content-type') || '', data };
     `,
-      signal,
-    )
+        active,
+      )
+    } catch (error) {
+      active.throwIfAborted()
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new Error(`WB ${native ? 'SKU 接口' : '商品卡片'}请求失败：${url}；${detail}`, {
+        cause: error,
+      })
+    }
   }
   async refresh(signal: AbortSignal) {
     const refreshed = await this.evaluate(WB_REFRESH_SCRIPT, signal)

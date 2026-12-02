@@ -7,7 +7,8 @@ export interface WbResponse {
   contentType?: string
 }
 export interface WbTransport {
-  prepare?(signal: AbortSignal): Promise<void>
+  prepare?(signal: AbortSignal, url: string): Promise<void>
+  canRefresh?(url: string): boolean
   request(url: string, signal: AbortSignal): Promise<WbResponse>
   refresh(signal: AbortSignal): Promise<void>
 }
@@ -75,7 +76,7 @@ export class WbRequestRecovery {
           // 页面风控倒计时不占用 12 秒的接口网络时限，也不触发网络重试。
           if (this.transport.prepare)
             await scope.run(
-              (active) => this.transport.prepare!(active),
+              (active) => this.transport.prepare!(active, url),
               310_000,
               '等待 WB 页面就绪',
             )
@@ -83,7 +84,7 @@ export class WbRequestRecovery {
             const response = await scope.run(
               (active) => this.transport.request(url, active),
               this.timing.request,
-              'WB 请求',
+              `WB 请求（${url}）`,
             )
             if ((response.status === 408 || response.status >= 500) && attempt < 2) {
               await abortableDelay(this.timing.retry * 2 ** attempt, scope.signal)
@@ -102,7 +103,11 @@ export class WbRequestRecovery {
       const accepted = (res: WbResponse) => res.status >= 200 && res.status < 300 && valid(res.data)
       if (accepted(response)) return response.data
       if (response.status >= 500 || response.status === 408)
-        throw new Error(`WB 请求失败：HTTP ${response.status}`)
+        throw new Error(`WB 请求失败：${url}；HTTP ${response.status}`)
+      if (this.transport.canRefresh?.(url) === false)
+        throw new Error(
+          `WB 商品卡片响应无效：${url}；HTTP ${response.status}；${response.contentType || '未知内容类型'}`,
+        )
       // 401/403/429、200 HTML 和缺失 products 都进入与插件相同的恢复路径。
       if (generation === this.generation) await scope.run(() => this.refresh(), 0)
       else if (this.refreshing) await scope.run(() => this.refreshing!, 0)
