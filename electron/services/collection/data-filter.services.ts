@@ -3,14 +3,18 @@ import { Task } from './type.js'
 import dayjs from 'dayjs'
 import { SysTemUtils } from '../../utils/system.js'
 import { BaseDataRequestError } from './collection-errors.services.js'
+import type { CollectionPlatform } from './platform.js'
+import { filterWbGoods } from '../wb/filter.services.js'
 export class DataProcessService {
   private data: Map<string, any> = new Map()
-  constructor() { }
+  constructor(private readonly platform: CollectionPlatform = 'OZON') { }
   /**
    * 获取基础数据
    */
   async getBaseData(data: any[], signal?: AbortSignal) {
     signal?.throwIfAborted()
+    // WB 已按插件导出逻辑合并 SPU，并取得颜色 SKU、包装和 formData。
+    if (this.platform === 'WB') return data.map(item => ({ ...item }))
     for (const item of data) {
       const cached = this.data.get(item.id)
       if (cached) {
@@ -88,7 +92,7 @@ export class DataProcessService {
   /**
    * 获取详细数据
    */
-  async getDetailData(params: { taskId: string; reqDatas: any[]; upMode?: 1 | 2 }, signal?: AbortSignal) {
+  async getDetailData(params: { taskId: string; reqDatas: any[]; upMode?: 1 | 2; platform?: 'WB' }, signal?: AbortSignal) {
     signal?.throwIfAborted()
     try {
       const { taskId, reqDatas, upMode } = params
@@ -100,12 +104,19 @@ export class DataProcessService {
         data: {
           taskId,
           reqDatas,
+          ...(this.platform === 'WB' ? { platform: 'WB' } : {}),
         },
       })
 
       signal?.throwIfAborted()
       let item = res.data?.[0]
       if (!item) return []
+      if (this.platform === 'WB') {
+        item = { ...reqDatas.find(goods => String(goods.id) === String(item.id)), ...item, platform: 'WB' }
+        item.nameZh = await this.getChineseName(item.name, signal)
+        signal?.throwIfAborted()
+        return [item]
+      }
       const obj = this.data.get(item.id)
       if (obj) item = { ...obj, ...item }
       if (!item.commissionRfbs)
@@ -175,6 +186,7 @@ export class DataProcessService {
    * 数据过滤
    */
   async filterData(data: any[], task: Task, type: 'base' | 'detail' | 'merge' = 'merge') {
+    if (this.platform === 'WB') return filterWbGoods(data, task, false)
     if (!data || !Array.isArray(data) || data.length === 0) {
       return []
     }

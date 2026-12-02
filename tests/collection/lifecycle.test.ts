@@ -43,6 +43,7 @@ function fixture(options: Partial<Task> = {}, observeProgress = true) {
   const visited = new Set<number>()
   const first = {
     id: '1',
+    ...(options.platform === 'WB' ? { spuId: '900', skuCount: 1 } : {}),
     cover: 'cover',
     sellers: { sellers: [{ link: '/shop/2', rating: { totalScore: 5 } }] },
   }
@@ -129,6 +130,41 @@ function assertReleased(calls: string[]) {
     assert.equal(calls.filter((call) => call === resource + '.destroy').length, 1, resource)
   }
 }
+
+test('WB uses the page pipeline even with legacy category/AI settings and forwards its platform', async () => {
+  const { collection, deps, services, calls, saved, task } = fixture({
+    platform: 'WB', targetUrl: 'https://www.wildberries.ru/catalog/test',
+    isUseCategorySelect: 0, aiSelectType: 0, expendType: true,
+  })
+  deps.createServices = (_closed, _name, _verification, input) => { assert.equal(input, task); return services }
+  services.data.aiFilterData = async () => { throw new Error('WB must not use OZON AI') }
+  services.data.getDetailData = async (params: any) => { assert.equal(params.platform, 'WB'); return params.reqDatas }
+  const result = await collection.run()
+  assert.equal(result.status, 'completed')
+  assert.equal(saved.length, 1)
+  assert.ok(calls.includes('open'))
+  assert.equal(calls.includes('expand'), false)
+  assertReleased(calls)
+})
+
+test('WB rejects packaging outside the configured range after detail enrichment', async () => {
+  const { collection, services, saved } = fixture({ platform: 'WB', weightRangeMax: 1 })
+  services.data.getDetailData = async (params: any) => params.reqDatas.map((item: any) => ({ ...item, weight: 2 }))
+  const result = await collection.run()
+  assert.equal(result.status, 'completed')
+  assert.equal(saved.length, 0)
+  assert.equal(result.progress.totalCount, 0)
+})
+
+test('WB save target and upload result count one SPU even when backend reports multiple new SKUs', async () => {
+  const { collection, deps, services, saved } = fixture({ platform: 'WB', targetCount: 1 })
+  services.data.getDetailData = async (params: any) => params.reqDatas.map((item: any) => ({ ...item, spuId: '900', skuCount: 3 }))
+  deps.save = async ({ datas }) => { saved.push(...datas); return { code: 0, count: 3 } }
+  const result = await collection.run()
+  assert.equal(result.progress.totalCount, 1)
+  assert.equal(result.upGoodsList.length, 1)
+  assert.equal(result.upGoodsList[0].spuId, '900')
+})
 
 test('state machine disallows skipping collection and reaches a terminal state only after cleanup', () => {
   const actor = createCollectionActor()

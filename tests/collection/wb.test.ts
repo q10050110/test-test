@@ -1,0 +1,187 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { WbParseService, parseWbCards } from '../../electron/services/wb/parse.services.js'
+import { filterWbGoods } from '../../electron/services/wb/filter.services.js'
+import { taskPlatform, isWbListUrl } from '../../electron/services/collection/platform.js'
+import type { Task } from '../../electron/services/collection/type.js'
+import { encodeWbFormData } from '../../electron/services/wb/data.services.js'
+
+const spuSource = (getSellingData = async (): Promise<any> => ({})) => ({
+  getSellingData,
+  loadWbSpus: async (cards: any[]) =>
+    cards.map((card) => ({
+      ...card,
+      spuId: `spu-${card.id}`,
+      skuCount: 1,
+      missingSkuCount: 0,
+      formData: encodeWbFormData({
+        collect_type: 'WB',
+        collect_url: card.url,
+        currency_code: 'RUB',
+        imt_id: `spu-${card.id}`,
+        goods_arr: [],
+      }),
+    })),
+})
+
+const card = (
+  id: string,
+  price = '1 299,50 ₽',
+) => `<article class="product-card" data-nm-id="${id}">
+  <a class="product-card__link" href="/catalog/${id}/detail.aspx"><img src="//basket-01.wbbasket.ru/vol1/part1/${id}/images/big/1.webp" alt="Organizer"></a>
+  <span class="product-card__brand">Без бренда</span><span class="product-card__name"> / Органайзер</span>
+  <span class="price__lower-price">${price}</span><del class="price__old-price">2 000 ₽</del>
+  <span class="address-rate-mini">4,8</span><span class="product-card__count">1 234 оценки</span></article>`
+
+test('WB validates only the ru prefix and legacy tasks remain OZON', () => {
+  assert.equal(taskPlatform({}), 'OZON')
+  assert.equal(taskPlatform({ platform: 'WB' }), 'WB')
+  for (const url of [
+    'https://www.wildberries.ru/catalog/dom',
+    'https://www.wildberries.ru/',
+    'https://www.wildberries.ru/catalog/123/detail.aspx',
+    'https://www.wildberries.ru/any-path',
+    'https://www.wildberries.ru/catalog/0/search.aspx?search=test',
+    'https://www.wildberries.ru/brands/test',
+  ])
+    assert.equal(isWbListUrl(url), true, url)
+  for (const url of [
+    'https://wildberries.ru.evil.test/catalog/1',
+    'http://wildberries.ru/catalog/1',
+    'https://wildberries.ru/catalog/1/detail.aspx',
+    'https://wildberries.cn/seller/123',
+    'https://user:pass@wildberries.ru/catalog/1',
+    'https://ozon.ru/catalog/test',
+    'bad',
+  ])
+    assert.equal(isWbListUrl(url), false, url)
+})
+
+test('WB cards normalize rubles, Russian decimal separators, counts and URLs', () => {
+  const goods = parseWbCards(
+    card('123') + card('123') + card('456', 'нет цены'),
+    'https://www.wildberries.ru',
+  )
+  assert.equal(goods.length, 2)
+  assert.equal(goods[1].price, undefined)
+  assert.equal(goods[0].id, '123')
+  assert.equal(goods[0].price, 1299.5)
+  assert.equal(goods[0].rating, 4.8)
+  assert.equal(goods[0].ratingCount, 1234)
+  assert.equal(goods[0].brand, '')
+  assert.equal(goods[0].name, 'Органайзер')
+  assert.equal(goods[0].url, 'https://www.wildberries.ru/catalog/123/detail.aspx')
+  assert.equal(goods[0].image.startsWith('https://'), true)
+})
+
+test('WB batches deliver once, report discovered count before callbacks and never request OZON sellers', async () => {
+  const parse = new WbParseService(
+    spuSource(async () => {
+      throw new Error('must not call OZON')
+    }),
+    console,
+  )
+  const received: string[] = []
+  const controller = new AbortController()
+  const consume = async (goods: any) => {
+    received.push(goods.id)
+  }
+  await parse.ozonListParser(
+    card('123') + card('456'),
+    'https://www.wildberries.ru',
+    controller.signal,
+    consume,
+    (goods) => {
+      assert.equal(parse.getDataCount(), 2)
+      assert.equal(goods.length, 2)
+    },
+  )
+  await parse.ozonListParser(
+    card('123') + card('456'),
+    'https://www.wildberries.ru',
+    controller.signal,
+    consume,
+  )
+  assert.deepEqual(received, ['123', '456'])
+  parse.destroy()
+  await assert.rejects(parse.ozonListParser(card('789'), 'https://www.wildberries.ru'), /已释放/)
+})
+
+test('WB cancellation releases in-flight products without marking undelivered products delivered', async () => {
+  const parse = new WbParseService(spuSource(), console)
+  const controller = new AbortController()
+  await assert.rejects(
+    parse.ozonListParser(card('123'), 'https://www.wildberries.ru', controller.signal, async () => {
+      controller.abort(new Error('cancel WB'))
+    }),
+    /cancel WB/,
+  )
+  const retried = await parse.ozonListParser(card('123'), 'https://www.wildberries.ru')
+  assert.equal(retried.length, 1)
+  parse.destroy()
+})
+
+test('WB packaging and profit filters wait for details and reject missing required values, respecting zero', () => {
+  const task = {
+    brandType: '1',
+    salePriceMin: 10,
+    ratingMin: 0,
+    numberOfCommentsMax: 0,
+    weightRangeMax: 1,
+    packageLengthMax: 20,
+    pricingMode: 'filter',
+    targetProfitPercent: 0,
+    targetProfitPercentMax: 20,
+  } as Task
+  const base = { id: '1', brand: '', price: 100, rating: 0, ratingCount: 0 }
+  assert.equal(filterWbGoods([base], task, false).length, 1)
+  assert.equal(filterWbGoods([base], task, true).length, 0)
+  assert.equal(
+    filterWbGoods([{ ...base, weight: 0.5, length: 20, myActualProfitPercent: 0 }], task, true)
+      .length,
+    1,
+  )
+  assert.equal(
+    filterWbGoods([{ ...base, weight: 2, length: 20, myActualProfitPercent: 10 }], task, true)
+      .length,
+    0,
+  )
+  assert.equal(
+    filterWbGoods([{ ...base, weight: 0.5, length: 20, myActualProfitPercent: 21 }], task, true)
+      .length,
+    0,
+  )
+  assert.equal(filterWbGoods([{ ...base, rating: undefined }], task, false).length, 0)
+  assert.equal(filterWbGoods([{ ...base, brand: 'Без бренда' }], task, false).length, 1)
+})
+
+test('WB source service selection skips unmatched offers and rejects an empty match', async () => {
+  const parse = new WbParseService({ getSellingData: async () => ({}) }, console, [
+    'dropshipping',
+    'freeReturn',
+  ])
+  const offer = (id: string, services: string) =>
+    `<div data-renderkey="offer_${id}"><div>${services}</div><div class="offer-price-row"><span class="textMain--OAg90RFT">12</span><span>.50</span></div><img class="mainImg--KwnHnbbk" src="cover"></div>`
+  const html = `<div class="offerListLayoutWrapper--qlAH8LJK">${offer('111', '包邮')}${offer('222', '一件代发 退货包运费')}</div>`
+  assert.equal((await parse['1688Parse'](html)).link1688, 'https://detail.1688.com/offer/222.html')
+  await assert.rejects(
+    parse['1688Parse'](
+      `<div class="offerListLayoutWrapper--qlAH8LJK">${offer('111', '包邮')}</div>`,
+    ),
+    /未找到符合/,
+  )
+  parse.destroy()
+})
+
+test('WB skips malformed card URLs and fails source search when no valid offer exists', async () => {
+  assert.equal(
+    parseWbCards(
+      card('123').replace('//basket-01.wbbasket.ru/vol1/part1/123/images/big/1.webp', 'https://['),
+      'https://www.wildberries.ru',
+    ).length,
+    0,
+  )
+  const parse = new WbParseService({ getSellingData: async () => ({}) }, console)
+  await assert.rejects(parse['1688Parse']('<div></div>'), /未找到符合/)
+  parse.destroy()
+})

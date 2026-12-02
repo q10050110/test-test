@@ -7,6 +7,7 @@ const baseFontSize = 14
 const remBase = 16 // 与 vite.config.ts 中 postcss-pxtorem 的 rootValue 一致
 
 export const useAppStore = defineStore('app', () => {
+  const platform = ref<'OZON' | 'WB'>('OZON')
   const appInfo = ref<AppInfo>()
   const loading = ref(false)
   const closeOpen = ref(false)
@@ -60,6 +61,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   return {
+    platform,
     appInfo,
     loading,
     theme,

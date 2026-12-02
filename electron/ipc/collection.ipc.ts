@@ -9,6 +9,7 @@ import {
   getCategoryList,
 } from '../services/collection/interface.services.js'
 import { join } from 'node:path'
+import { taskPlatform } from '../services/collection/platform.js'
 export const collectionIpc = (win: BrowserWindow) => {
   const taskManager = TaskManager.getInstance()
   taskManager.setMainWindow(win)
@@ -278,12 +279,12 @@ export const collectionIpc = (win: BrowserWindow) => {
 
   // 获取店铺
   ipcMain.handle('get-shop-list', async (event, params) => {
-    return await getShopList()
+    return await getShopList(taskPlatform(params ?? {}))
   })
 
   // 获取店铺配置
   ipcMain.handle('get-config-list', async (event, params) => {
-    return await getConfigList()
+    return await getConfigList(taskPlatform(params ?? {}))
   })
 
   // 获取分类
@@ -294,8 +295,10 @@ export const collectionIpc = (win: BrowserWindow) => {
   // 跳转EPR
   ipcMain.on('go-erp', (event, data) => {
     const env = SysTemUtils.getEnv() === 'development'
-    const url = env ? 'https://test-ozon.shopbang.cn/#/' : 'https://ozon.shopbang.cn/#/'
-    shell.openExternal(`${url}${data}`)
+    const platform = taskPlatform(typeof data === 'object' && data ? data : {})
+    const site = platform === 'WB' ? 'wb' : 'ozon'
+    const url = `https://${env ? 'test-' : ''}${site}.shopbang.cn/#/`
+    shell.openExternal(`${url}${typeof data === 'string' ? data : data.path}`)
   })
 
   // 上架商品

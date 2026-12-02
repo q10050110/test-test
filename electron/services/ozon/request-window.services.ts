@@ -8,7 +8,7 @@ import log from '../../log/business.js'
 export class OzonVerificationError extends VerificationFailedError {
   constructor() { super('OZON 验证恢复失败，已达到 3 次尝试上限'); this.name = 'OzonVerificationError' }
 }
-export type VerificationState = { phase: 'waiting' | 'verifying' | 'retrying' | 'ready' | 'failed'; attempt?: number }
+export type VerificationState = { phase: 'waiting' | 'verifying' | 'retrying' | 'ready' | 'failed'; attempt?: number; reason?: 'wb-page'; retryAfterSeconds?: number }
 interface Options {
   slider?: Pick<SliderVerificationService, 'prepare' | 'hasChallenge' | 'verify'>
   requestTimeoutMs?: number

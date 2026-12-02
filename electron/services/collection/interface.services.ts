@@ -6,6 +6,8 @@ import log from '../../log/business.js'
 import { getRate, currencyConversion, getShopCurCode } from '../../utils/index.js'
 import dayjs from 'dayjs'
 import { runInNewContext } from 'node:vm'
+import { taskPlatform, type CollectionPlatform } from './platform.js'
+import { wbUploadSkus } from '../wb/data.services.js'
 let configList: ConfigList = []
 let shopList: ShopData[] = []
 let rate: any = null
@@ -36,7 +38,7 @@ export const getLogisticsList = async () => {
 /**
  * 获取列表
  */
-export const getShopList = async () => {
+export const getShopList = async (platform: CollectionPlatform = 'OZON') => {
   const user = operationStore.get('user')
   try {
     const res = await request({
@@ -45,9 +47,9 @@ export const getShopList = async () => {
       data: {},
     })
     const data = res.data.filter(
-      (item: any) => item.platform === 'OZON' && item.account_id === user._id,
+      (item: any) => item.platform === platform && item.account_id === user._id,
     )
-    shopList = data
+    shopList = [...shopList.filter((item: any) => item.platform !== platform), ...data]
     return {
       code: 400,
       data,
@@ -64,7 +66,7 @@ export const getShopList = async () => {
 /**
  * 获取配置
  */
-export const getConfigList = async () => {
+export const getConfigList = async (platform: CollectionPlatform = 'OZON') => {
   try {
     const user = operationStore.get('user')
     const res = await request({
@@ -73,9 +75,9 @@ export const getConfigList = async () => {
       data: {},
     })
     res.data.data = res.data.data.filter(
-      (item: any) => item.platform === 'OZON' && item.user_id === user._id,
+      (item: any) => item.platform === platform && item.user_id === user._id,
     )
-    configList = res.data.data
+    configList = [...configList.filter(item => item.platform !== platform), ...res.data.data]
     return {
       code: 400,
       data: res.data,
@@ -139,14 +141,14 @@ export const getCategoryList = async () => {
 /**
  * 批量上架接口
  */
-export const batchUpGoods = async (data: any, signal?: AbortSignal) => {
+export const batchUpGoods = async (data: any, signal?: AbortSignal, platform: CollectionPlatform = 'OZON') => {
   signal?.throwIfAborted()
   try {
     const res = await request<
       { code: number; data: null; message: string },
       { code: number; data: null; message: string }
     >({
-      url: '/api/goods/batchUpGoods/ozon/batchCreateGoods',
+      url: platform === 'WB' ? '/api/goods/batchUpGoods/wb/batchWBCreateGoods' : '/api/goods/batchUpGoods/ozon/batchCreateGoods',
       method: 'post',
       signal,
       data,
@@ -167,16 +169,33 @@ export const batchUpGoods = async (data: any, signal?: AbortSignal) => {
  */
 export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signal?: AbortSignal) => {
   signal?.throwIfAborted()
+  const platform = taskPlatform(task)
   if (goodsData.size === 0) return '没有可上架的商品'
+  if (platform === 'WB' && [...goodsData.values()].some(row => !(Number(row.resMoney) > 0) || !Number.isFinite(Number(row.resMoney))))
+    throw new Error('WB SPU 缺少有效定价，无法上架')
   if (!rate) rate = await getRate()
   signal?.throwIfAborted()
-  const source = Array.from(goodsData.values())
+  const source = platform === 'WB'
+    ? Array.from(goodsData.values()).flatMap(row => wbUploadSkus(row).map(sku => ({ ...sku, id: sku.goods_id, resMoney: row.resMoney, '1688link': row['1688link'] })))
+    : Array.from(goodsData.values())
+  const uploadCount = source.length
   const result = []
   let config: Config | undefined
-  if (task.upDataConfigId) config = configList?.find((item) => item._id === task.upDataConfigId)
+  // 运行时重新加载，重启应用后或切换平台也不会使用失效的 UI 缓存。
+  if (platform === 'WB') {
+    await getConfigList(platform)
+    await getShopList(platform)
+  }
+  signal?.throwIfAborted()
+  if (task.upDataConfigId) {
+    config = configList?.find((item) => item._id === task.upDataConfigId && item.platform === platform)
+    if (platform === 'WB' && !config) throw new Error('未找到当前平台的上架配置')
+  }
+  if (platform === 'WB' && !config && !shopList.some((item: any) => item.client_id === task.client_id && item.platform === platform))
+    throw new Error('未找到当前平台的上架店铺')
   if (!task.unit) {
     const shopId = config ? config?.shopData[0].client_id : task.client_id
-    const currency_code = shopList?.find((item) => shopId === item.client_id)?.currency_code
+    const currency_code = shopList?.find((item: any) => shopId === item.client_id && item.platform === platform)?.currency_code
     task.unit = getShopCurCode(currency_code || 'CNY')
   }
   const baseParams = {
@@ -184,7 +203,7 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
     upDataConfigId: task.upDataConfigId,
     watermark_id: config ? config?.imgWaterMark : undefined,
     collect_ids: [],
-    has_brand: config ? config?.brands : 126745801,
+    has_brand: config ? config?.brands : platform === 'WB' ? false : 126745801,
     img_order_type: config ? config.imgOrder : 0,
     is_ai: config ? config?.is_ai : false,
     is_compress: true,
@@ -193,7 +212,8 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
     up_goods_type: 0,
     use_pack: true,
     warehouse_id: task.warehouse_id,
-    total_num: goodsData.size,
+    ...(platform === 'WB' ? { warehouseId: task.warehouse_id, platform } : {}),
+    total_num: uploadCount,
     ocType: 'auto',
   }
 
@@ -202,8 +222,9 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
     const chunk = source
       .splice(0, 100)
       .map((item) => ({
+        ...(platform === 'WB' ? item : {}),
         goods_id: item.id,
-        name: '',
+        name: platform === 'WB' ? item.name : '',
         offer_id: config?.offerIdPrefix ? `${config?.offerIdPrefix}-${dayjs(Date.now()).format('YYMMDDHHmm')}-${Math.floor(
           Math.random() * 100000000
         )
@@ -226,7 +247,7 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
       ...baseParams,
       goods: compressData(chunk),
     }
-    const res = await batchUpGoods(params, signal)
+    const res = await batchUpGoods(params, signal, platform)
     if (res?.code !== 0) {
       result.push(res?.message)
       if (res?.message === '帮豆数量不足，请充值') break

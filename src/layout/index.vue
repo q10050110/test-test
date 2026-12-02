@@ -7,6 +7,18 @@ import { ReadOutlined } from '@ant-design/icons-vue'
 import dayjs from 'dayjs'
 const store = useUserStore()
 const appStore = useAppStore()
+const router = useRouter()
+const route = useRoute()
+watch(() => route.query.platform, value => {
+  if (value === 'WB' || value === 'OZON') appStore.platform = value
+}, { immediate: true })
+const changePlatform = () => {
+  router.push({ path: '/selectGoods', query: { platform: appStore.platform } })
+}
+const selectPlatform = (platform: 'OZON' | 'WB') => {
+  appStore.platform = platform
+  changePlatform()
+}
 const logoutHandle = async () => {
   appStore.openHandle('logout')
 }
@@ -30,6 +42,13 @@ const openUrl = (url: string) => {
     <div class="content">
       <div class="left">
         <div class="menu">
+          <div class="platform-picker">
+            <div class="platform-picker__title">选品平台</div>
+            <div class="platform-picker__options" role="group" aria-label="选品平台">
+              <button type="button" class="platform-button platform-button--ozon" :class="{ 'is-active': appStore.platform === 'OZON' }" :aria-pressed="appStore.platform === 'OZON'" @click="selectPlatform('OZON')">OZON</button>
+              <button type="button" class="platform-button platform-button--wb" :class="{ 'is-active': appStore.platform === 'WB' }" :aria-pressed="appStore.platform === 'WB'" @click="selectPlatform('WB')">Wildberries</button>
+            </div>
+          </div>
           <div class="route">
             <label> 功能</label>
             <LayoutMenu />
@@ -114,6 +133,37 @@ const openUrl = (url: string) => {
 </template>
 
 <style lang="scss" scoped>
+.platform-picker {
+  padding: 16px 4px 4px;
+  &__title { margin-bottom: 8px; color: #888; font-size: 12px; }
+  &__options {
+    display: flex;
+    gap: 6px;
+    width: 100%;
+  }
+}
+.platform-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 10px;
+  border: 1px solid;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .15s, border-color .15s;
+  &--ozon { color: #3677d8; background: #f3f7ff; border-color: #e3ecff;
+    &.is-active { color: #0758f7; background: #edf4ff; border-color: #83adff; }
+  }
+  &--wb { flex: 1; color: #c748b1; background: #fdf3fc; border-color: #f5e3f3;
+    &.is-active { color: #c400a6; background: #fff0fc; border-color: #f069d7; }
+  }
+  &:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+}
 .layout-page {
   height: 100vh;
   background-color: #f4f6f9;
@@ -133,6 +183,7 @@ const openUrl = (url: string) => {
       flex-direction: column;
       height: 100%;
       width: 180px;
+      flex-shrink: 0;
 
       .menu {
         padding: 0 5px;
@@ -145,7 +196,7 @@ const openUrl = (url: string) => {
         .route {
           flex: 1.5;
         }
-        label {
+        .route > label, .link > label {
           display: block;
           padding: 20px;
           font-size: 12px;

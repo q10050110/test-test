@@ -12,6 +12,7 @@ import { SysTemUtils } from '../../utils/system.js'
 import { autoUpGoods } from './interface.services.js'
 import { operationStore } from '../../store/index.js'
 import { join } from 'path'
+import { taskPlatform, isWbListUrl } from './platform.js'
 const excelDir = join(SysTemUtils.getAppInfo().userDataPath, 'excel')
 export class TaskManager {
   private static instance: TaskManager
@@ -64,6 +65,8 @@ export class TaskManager {
    * 添加任务（仅创建任务，不立即执行）
    */
   addTask(taskData: Task): Promise<string> {
+    if (taskPlatform(taskData) === 'WB' && !isWbListUrl(taskData.targetUrl))
+      return Promise.reject(new Error('网址必须以 https://www.wildberries.ru/ 开头'))
     return new Promise(async (resolve, reject) => {
       let collection: Collection | null = null
       if (
@@ -87,7 +90,7 @@ export class TaskManager {
           })
           await this.tasks.get(taskData._id)?.clearStatus()
           collection = new Collection(
-            { ...response.data, _id: response.data.taskId },
+            { ...taskData, ...response.data, platform: taskPlatform(taskData), _id: response.data.taskId },
             this.mainWindow!,
             collectionDependencies,
           )
@@ -107,7 +110,7 @@ export class TaskManager {
           })
 
           collection = new Collection(
-            { ...response.data, _id: response.data.taskId },
+            { ...taskData, ...response.data, platform: taskPlatform(taskData), _id: response.data.taskId },
             this.mainWindow!,
             collectionDependencies,
           )

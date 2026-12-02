@@ -15,10 +15,14 @@ export type CollectionPhase =
   | 'cancelled'
 
 export type Task = {
+  platform?: 'OZON' | 'WB'
+  pricingMode?: 'filter' | 'preset'
+  targetProfitPercentMax?: number
+  sourceServices?: string[]
   _id?: string
   taskStatus?: TaskStatus
   phase?: CollectionPhase
-  verification?: { phase: 'waiting' | 'verifying' | 'retrying' | 'ready' | 'failed'; attempt?: number }
+  verification?: { phase: 'waiting' | 'verifying' | 'retrying' | 'ready' | 'failed'; attempt?: number; reason?: 'wb-page'; retryAfterSeconds?: number }
   isUseAutoUpGoods?: boolean
   upDataConfigId?: string
   warehouse_id?: string

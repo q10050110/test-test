@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { useMenuStore } from '@/stores'
+import { useMenuStore, useAppStore } from '@/stores'
 import { useRouter, useRoute } from 'vue-router'
 import { computed, h } from 'vue'
 import type { MenuItem } from '@/types/menu'
 import type { MenuProps, ItemType } from 'ant-design-vue'
 
 const menuStore = useMenuStore()
+const appStore = useAppStore()
 const router = useRouter()
 const route = useRoute()
 
@@ -35,7 +36,8 @@ const convertMenuItems = (menus: MenuItem[]): ItemType[] => {
 }
 
 // 转换后的菜单数据
-const menuItems = computed(() => convertMenuItems(menuStore.menuList))
+const menuItems = computed(() => convertMenuItems(appStore.platform === 'WB'
+  ? menuStore.menuList.filter(item => item.path === '/selectGoods') : menuStore.menuList))
 console.log(menuItems.value, '~~~')
 // 菜单点击处理
 const handleMenuClick: MenuProps['onClick'] = ({ key }) => {

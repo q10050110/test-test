@@ -16,10 +16,14 @@ export type CollectionPhase =
   | 'cancelled'
 
 export interface Task {
+  platform?: 'OZON' | 'WB'
+  pricingMode?: 'filter' | 'preset'
+  targetProfitPercentMax?: number
+  sourceServices?: string[]
   _id: string
   taskStatus: TaskStatus
   phase?: CollectionPhase
-  verification?: { phase: 'waiting' | 'verifying' | 'retrying' | 'ready' | 'failed'; attempt?: number }
+  verification?: { phase: 'waiting' | 'verifying' | 'retrying' | 'ready' | 'failed'; attempt?: number; reason?: 'wb-page'; retryAfterSeconds?: number }
   isUseAutoUpGoods?: boolean
   upDataConfigId?: string
   warehouse_id?: string
@@ -35,7 +39,7 @@ export interface Task {
   internalExpress?: string
   rubExpressPrice?: number
   elsePercent?: number
-  sourceType: '1' | '2'
+  sourceType: '0' | '1' | '2'
   targetCount?: number
   targetProfitPercent: number
   brandType?: string

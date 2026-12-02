@@ -62,7 +62,8 @@ window.electronAPI.on('unmaximize', () => {
     </div>
     <div class="drag"></div>
     <div class="right">
-      <div class="customer-vip" @click="userStore.setShowVipModal(true, true)">
+      <a-tag v-if="store.platform === 'WB'" color="purple">BETA 内测免费</a-tag>
+      <div v-else class="customer-vip" @click="userStore.setShowVipModal(true, true)">
         <img src="@/assets/window/vip.png" style="margin-right: 5px" />
         开通/续费VIP
       </div>

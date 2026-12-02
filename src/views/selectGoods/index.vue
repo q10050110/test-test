@@ -24,6 +24,8 @@ import {
   QuestionCircleOutlined,
 } from '@ant-design/icons-vue'
 import TaskDialog from './components/taskDialog.vue'
+import WbTaskDialog from './components/wbTaskDialog.vue'
+import { useAppStore } from '@/stores'
 import feedback from '@/utils/feedback'
 import cLogTab from '@/components/c-log-tab.vue'
 import dayjs from 'dayjs'
@@ -36,6 +38,9 @@ import {
   type TaskViewState,
 } from './task-state'
 const { check } = useVipCheck()
+const appStore = useAppStore()
+const isWb = computed(() => appStore.platform === 'WB')
+const checkPlatform = (callback: () => void | Promise<void>) => isWb.value ? callback() : check(callback)
 // 表单参数
 const initParams = ref({
   pageNo: 1,
@@ -100,15 +105,17 @@ const getTaskList = async (reset?: boolean, resetPage?: boolean, isThrottle: boo
     listTimer = setTimeout(() => (listTimer = undefined), 500)
   }
   loading.value = true
+  const requestedPlatform = appStore.platform
   if (reset) params.value = { ...initParams.value }
   if (resetPage) params.value.pageNo = 1
   const { data, code, message } = await window.electronAPI.invoke<Response<TaskList>>(
     'collection-get-all-tasks',
-    toRaw(params.value),
+    { ...toRaw(params.value), platform: requestedPlatform },
   )
+  if (requestedPlatform !== appStore.platform) return
   if (code == 200) {
-    tableData.value = data.list
-    total.value = data.total
+    tableData.value = data.list.filter(item => (item.platform ?? 'OZON') === requestedPlatform)
+    total.value = tableData.value.length === data.list.length ? data.total : tableData.value.length
     loading.value = false
     return
   }
@@ -116,6 +123,18 @@ const getTaskList = async (reset?: boolean, resetPage?: boolean, isThrottle: boo
   loading.value = false
 }
 getTaskList()
+watch(() => appStore.platform, () => {
+  selectData.value = []
+  tableData.value = []
+  total.value = 0
+  getTaskList(true)
+  shopList.value = []
+  configList.value = []
+  getShopList()
+  getConfigList()
+  if (!isWb.value && !categoryList.value.length) getCategoryList()
+  nextTick(getRunningTask)
+})
 
 const pageChange = (page: number, pageSize: number) => {
   params.value.pageNo = page
@@ -128,10 +147,12 @@ let startTimer: number | undefined = undefined
 const taskId = ref()
 const startTask = async (task: Task, isThrottle = false) => {
   if (taskBusy(task)) return feedback.warning('任务正在执行或结束中，请稍候')
-  const { data: countData } = await window.electronAPI.invoke<
-    Response<{ remain_day_pick_count: number }>
-  >('get-today-balance', {})
-  if (!countData?.remain_day_pick_count) return feedback.error('选品额度已达上限，任务无法执行')
+  if (task.platform !== 'WB') {
+    const { data: countData } = await window.electronAPI.invoke<
+      Response<{ remain_day_pick_count: number }>
+    >('get-today-balance', {})
+    if (!countData?.remain_day_pick_count) return feedback.error('选品额度已达上限，任务无法执行')
+  }
   if (isThrottle) {
     if (startTimer && taskId.value == task._id) return feedback.error('请勿频繁点击！')
     taskId.value = task._id
@@ -152,10 +173,12 @@ const startTask = async (task: Task, isThrottle = false) => {
 const isStart = ref(false)
 const route = useRoute()
 const batchStartHandle = async () => {
-  const { data: countData } = await window.electronAPI.invoke<
-    Response<{ remain_day_pick_count: number }>
-  >('get-today-balance', {})
-  if (!countData?.remain_day_pick_count) return feedback.error('选品额度已达上限，任务无法执行')
+  if (!isWb.value) {
+    const { data: countData } = await window.electronAPI.invoke<
+      Response<{ remain_day_pick_count: number }>
+    >('get-today-balance', {})
+    if (!countData?.remain_day_pick_count) return feedback.error('选品额度已达上限，任务无法执行')
+  }
   if (isStart.value) return feedback.error('批量执行任务中，请勿频繁点击')
   if (!selectData.value?.length || !tableData.value?.length) {
     feedback.error('请选择要开始的任务！')
@@ -281,7 +304,9 @@ const formatDate = (date: string) => {
 // 获取店铺信息
 const shopList = ref<ShopList>([])
 const getShopList = async () => {
-  const { data, code } = await window.electronAPI.invoke<any>('get-shop-list', {})
+  const platform = appStore.platform
+  const { data, code } = await window.electronAPI.invoke<any>('get-shop-list', { platform })
+  if (platform !== appStore.platform) return
   if (code !== 400) return
   shopList.value = data
 }
@@ -290,7 +315,9 @@ getShopList()
 // 获取配置信息
 const configList = ref<ConfigList>([])
 const getConfigList = async () => {
-  const { data, code } = await window.electronAPI.invoke<any>('get-config-list', {})
+  const platform = appStore.platform
+  const { data, code } = await window.electronAPI.invoke<any>('get-config-list', { platform })
+  if (platform !== appStore.platform) return
   if (code !== 400) return
   configList.value = data.data
 }
@@ -320,7 +347,7 @@ const upGoods = async (task: Task) => {
   }
 }
 // 新建任务
-const dialogRef = ref<InstanceType<typeof TaskDialog>>()
+const dialogRef = ref<InstanceType<typeof TaskDialog> | InstanceType<typeof WbTaskDialog>>()
 const openTaskDialogHandle = async (data?: Task, parentCategoryId?: number, category?: number) => {
   if (data && taskBusy(data)) return feedback.warning('任务正在执行或结束中，请稍候')
   await nextTick()
@@ -359,7 +386,7 @@ const bgColor = (value?: string) => {
   return value ? (value === 'success' ? '#6bb64b' : '#ff7875') : '#1a7aff'
 }
 
-const goErp = (url: string) => window.electronAPI.sendMessage('go-erp', url)
+const goErp = (url: string) => window.electronAPI.sendMessage('go-erp', { path: url, platform: appStore.platform })
 
 // 改变采集任务并发数量
 const changeTaskQueueCount = () => {
@@ -387,7 +414,7 @@ onMounted(async () => {
   window.electronAPI.on('task-status-update', getTaskStatus)
   window.electronAPI.on('refresh-task-list', refreshTaskList)
   getRunningTask()
-  await getCategoryList()
+  if (!isWb.value) await getCategoryList()
   taskQueueCount.value = await window.electronAPI.invoke('get-current-task-count', {})
   const parentCategoryId = Number(route.query.parentCategoryId)
   const categoryId = Number(route.query.categoryId)
@@ -428,8 +455,8 @@ onUnmounted(() => {
             }}</a-select-option>
           </a-select>
           <a-button type="primary" @click="getTaskList(false, true, true)">查询</a-button>
-          <a-button type="primary" @click="check(openTaskDialogHandle)">新建任务</a-button>
-          <a-button type="primary" @click="check(batchStartHandle)">批量开始</a-button>
+          <a-button type="primary" @click="checkPlatform(openTaskDialogHandle)">新建任务</a-button>
+          <a-button type="primary" @click="checkPlatform(batchStartHandle)">批量开始</a-button>
           <a-button type="primary" danger @click="deleteTask">批量删除</a-button>
         </div>
         <div class="form__right">
@@ -506,15 +533,15 @@ onUnmounted(() => {
               </template>
               <template v-if="column.key === 'progress'">
                 <div>
-                  正在处理中商品
+                  正在处理中{{ record.platform === 'WB' ? ' SPU' : '商品' }}
                   <span style="color: #2753ed">{{ record?.progress?.current || 0 }}</span> 个
                 </div>
                 <div>
-                  累计已爬取商品
+                  累计已爬取{{ record.platform === 'WB' ? ' SPU' : '商品' }}
                   <span style="color: #2753ed">{{ record?.progress?.total || 0 }}</span> 个
                 </div>
                 <div>
-                  符合条件商品
+                  符合条件{{ record.platform === 'WB' ? ' SPU' : '商品' }}
                   <span style="color: #17bd3e">{{ record?.progress?.totalCount || 0 }}</span> 个
                 </div>
               </template>
@@ -523,7 +550,7 @@ onUnmounted(() => {
                   type="link"
                   :icon="h(CaretRightOutlined)"
                   v-if="!taskBusy(record)"
-                  @click="check(() => startTask(record as Task, true))"
+                  @click="checkPlatform(() => startTask(record as Task, true))"
                   >开始</a-button
                 >
                 <a-button
@@ -550,7 +577,7 @@ onUnmounted(() => {
                 <a-button
                   type="link"
                   :icon="h(CopyOutlined)"
-                  @click="check(() => copyHandle(record as Task))"
+                  @click="checkPlatform(() => copyHandle(record as Task))"
                   >复制</a-button
                 >
                 <!-- <a-tooltip placement="topRight">
@@ -615,11 +642,13 @@ onUnmounted(() => {
     </div>
     <a-row class="tabs">
       <a-col :span="24">
-        <c-log-tab ref="tabsRef" event-name="task-status-update" name="taskName" />
+        <c-log-tab :key="appStore.platform" :platform="appStore.platform" ref="tabsRef" event-name="task-status-update" name="taskName" />
       </a-col>
     </a-row>
   </div>
-  <TaskDialog
+  <component
+    :is="isWb ? WbTaskDialog : TaskDialog"
+    :key="appStore.platform"
     ref="dialogRef"
     @refresh="getTaskList(false, false)"
     @refresh-config="getConfigList"

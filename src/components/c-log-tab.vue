@@ -3,6 +3,7 @@ import { DesktopOutlined } from '@ant-design/icons-vue'
 const props = defineProps<{
   eventName: string
   name: string
+  platform?: 'OZON' | 'WB'
 }>()
 // 标签页
 const activeKey = ref()
@@ -28,6 +29,7 @@ const scrollToBottom = async (taskId: string) => {
 const getTaskStackList = (data?: any) => {
   const { task, status } = data
   if (!task || !status) return
+  if (props.platform && (task.platform ?? 'OZON') !== props.platform) return
 
   if (status === 'running') {
     if (!taskStackList.value.map((item) => item._id).includes(task._id)) {

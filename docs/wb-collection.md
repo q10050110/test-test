@@ -1,0 +1,112 @@
+# WB 采集客户端与服务端联调约定
+
+参考原型：<https://test-plus.shopbang.cn/prototype-web/#/prototypes/wb-auto-selection?platform=wb>
+
+客户端已接入平台切换、任务表单、WB 列表卡片采集、滚动与显式下一页、商品去重、1688 图搜、筛选和现有任务生命周期。服务端尚未实现；以下新增字段及平台分支属于待联调约定，不表示接口已支持 WB。当前只做本地模拟与回归验证，未执行真实保存或上架。
+
+WB 数据结构和风控处理参考本地插件 `chrome-v3/src/content-scripts/wb/utils/common.js` 的 `getWbExportListRow`、`loadWbExportSpus`、`formatWbExportSpuRow`、`loadWbListSkus`，以及 `src/assets/spbangSDK.js` 的会话刷新逻辑。
+
+## SPU 采集和风控恢复
+
+首屏及后续分页先检测“Подозрительная активность / Новая попытка через”风控页面。HTTP 错误状态下仍保留网站返回的页面，读取倒计时并在任务状态显示“等待 WB 页面重试（N秒）”；等待网站自己自动重试，期间不主动刷新、不触发 token 刷新、不发采集请求。等待最长 3 分钟，正常页面恢复后继续；持续受限则明确报错。页面自动导航造成的短暂框架销毁按加载中处理，不能把风控页解析成空列表并完成任务。
+
+请求窗口使用同一套页面等待逻辑，页面准备时间与接口的 12 秒网络时限分开计算；首屏倒计时不会引发额外的接口网络重试。取消任务会立即结束页面等待、释放计时器和窗口。改动涉及 Electron 主进程，运行中的客户端需要重启才能使用该逻辑。
+
+列表卡片中的 `id` 是 SKU ID。客户端先读取 `card.json`，以 `imt_id` 识别 SPU，递归展开 `colors`（去重并排除其他 SPU），再按每批最多 1000 个 ID 调用 WB 原生批量详情。只有有价格且有库存的尺寸进入 SKU 明细；缺失详情的 SKU 写入 `missing_sku_ids`。任务发现数、处理中数、保存目标均按 SPU 计数，不能按颜色或 SKU 数量增加。同一个 SPU 在不同分页以不同 SKU 出现时也只交付一次。
+
+请求在独立 WB Session 内执行，保留原站 Cookie，WB 原生详情请求附带同一页面的 `wbx__sessionID` 作为 `Deviceid`。相同 Session 的任务共用请求窗口和刷新门闩。401/403/429、200 HTML 或缺少有效 `products` 时，暂停新请求、共用一次会话刷新，并逐一重放原始请求一次。刷新最多等待 60 秒；仍然失败时任务明确报错，不把风控响应当空列表。408、5xx 和网络异常最多重试两次，使用递增等待且支持取消。
+
+刷新调用本站 `ANTI_SDK_WB_1593654467.createToken()`，临时观察它的正常 `create-token` 响应并更新 `x_wbaas_token`。只清理旧风控 token，保留其他账号 Cookie；成功、异常、取消时均恢复原始 `fetch`。SDK 不存在时重新加载同会话的 WB 页面后再重试。该逻辑没有自动完成 CAPTCHA；如需人工验证，失败信息会提示完成验证后重试。一个任务取消不会中断其他任务共享的刷新，最后一个任务释放后关闭请求窗口。
+
+## 与插件导出一致的数据结构
+
+| 字段 | 含义 |
+| --- | --- |
+| `id`, `spuId` | 代表 SKU ID、SPU 的 `imt_id` 字符串；按 `spuId` 去重 |
+| `category`, `name`, `nameZh` | 商品类目、原文名称、中文名称 |
+| `url`, `image`, `brand` | 商品链接、图片和品牌 |
+| `price`, `rating`, `ratingCount` | 卢布价格、评分、评论数 |
+| `weight`, `length`, `width`, `height` | 包装重量 kg、长宽高 cm |
+| `sales`, `gmv`, `salesDynamics` | 可选销量、销售额、销售动态；未获取时留空 |
+| `skuCount`, `missingSkuCount` | 可导出 SKU 数、缺失 SKU 明细数 |
+| `formData` | 与插件相同的 JSON → zlib deflate → Base64；保持完整字符串，不以 OZON 字段替代 |
+
+`formData` 解码后为 `{collect_type:'WB',collect_url,currency_code:'RUB',imt_id,goods_arr,missing_sku_ids?}`。每个 `goods_arr` 元素保留 `goods_id/nm_id/imt_id/subject_id/subject_root_id/name/description/brand_name/images/video/colors/options/sizes_table/price/origin_price/new_origin_price/dimensions/weight/goods_source_url`。颜色明细和包装单位沿用插件；不再使用 OZON 的 `nameLabel/cover/reviewCountLabel` 作为 WB 主字段。
+
+## 任务归属
+
+任务新增可选字段 `platform: 'OZON' | 'WB'`。缺省归属 OZON，WB 必须持久化并在列表、详情、编辑、复制、状态更新中原样返回。任务 ID 必须跨平台唯一，客户端继续共用现有任务管理器和全局并发名额。
+
+现有 `/api/auto/autoTask/{createTask,editTask,getTaskList,getTaskById,copyTask}` 路由不变。`getTaskList` 请求增加 `platform`，服务端必须先按平台筛选再分页，并返回该平台的 `total`。OZON 查询要包含没有 `platform` 的历史任务。客户端会隐藏异平台行以避免误操作；服务端未实现平台分页前，不能依赖 WB 列表总数。
+
+## WB 任务字段
+
+| 字段 | 约定 |
+| --- | --- |
+| `platform` | 固定 `WB` |
+| `targetUrl` | 只检查是否以 `https://www.wildberries.ru/` 开头，不额外限制路径、页面类型或商品详情页 |
+| `targetCount` | 空或 0 表示不限，正整数表示实际新增保存的 SPU 目标数 |
+| `isUseCategorySelect`, `aiSelectType`, `expendType`, `upMode` | 分别固定为 `1`, `1`, `false`, `1`；不走 OZON 热销分类、AI 与跟卖扩展流程 |
+| `pricingMode` | `filter` 筛选利润率；`preset` 预设利润率 |
+| `targetProfitPercent`, `targetProfitPercentMax` | `filter` 模式利润率下限、上限，单位 %；允许单边条件和 0 |
+| `myProfitPercent` | `preset` 模式预设利润率，单位 %；与其他费用之和需小于 100 |
+| `internalExpress`, `rubExpressPrice`, `elsePercent` | 国际物流标识、国内运费（人民币）、其他费用比例（%），沿用现有字段 |
+| `sourceType` | 字符串 `0` 综合、`1` 价格最低、`2` 销量最高 |
+| `sourceServices` | 多选字符串数组：`dropshipping` 一件代发、`freeShippingDropshipping` 1件代发包邮、`freeShipping` 包邮、`freeReturn` 退货包运费；客户端在已加载的非广告图搜候选中要求同时满足所选标签，没有匹配时该商品失败 |
+| `salePriceMin/Max` | 价格范围，卢布 |
+| `brandType` | `0` 有品牌、`1` 无品牌、`2` 不限 |
+| `ratingMin/Max`, `numberOfCommentsMin/Max` | 评分 0～5、评论数量 |
+| `weightRangeMin/Max` | 包装重量范围，kg |
+| `packageLengthMin/Max`, `packageWidthMin/Max`, `packageHeightMin/Max` | 包装长宽高范围，cm |
+| `isUseAutoUpGoods`, `client_id`, `warehouse_id`, `stock`, `upDataConfigId` | 自动上架开关、单店铺配置或上架配置 ID，沿用现有字段，只允许选择 WB 店铺与配置 |
+
+WB 按原型显示内测免费，客户端不执行 OZON 会员与日选品额度的前置检查。服务端须自行实现 WB 的实际授权与额度策略。
+
+编辑时切换定价模式或上架方式，客户端会将不再生效的利润率、店铺、仓库、库存或配置 ID 显式提交为 `null`，服务端必须清空对应旧值，不能忽略这些字段而保留过期配置。
+
+## 筛选与保存
+
+现有 `POST /api/auto/filterGoods/goodsFilter` 请求：
+
+```json
+{
+  "taskId": "wb-task-id",
+  "platform": "WB",
+  "reqDatas": [{
+    "id": "12345678",
+    "spuId": "90001",
+    "platform": "WB",
+    "url": "https://www.wildberries.ru/catalog/12345678/detail.aspx",
+    "name": "商品原名",
+    "image": "https://example.com/image.webp",
+    "price": 1299,
+    "rating": 4.8,
+    "ratingCount": 120,
+    "skuCount": 2,
+    "missingSkuCount": 0,
+    "formData": "插件相同格式的压缩明细",
+    "1688link": "https://detail.1688.com/offer/12345678.html",
+    "sourcePrice": 12.5
+  }]
+}
+```
+
+服务端必须根据任务平台分派 WB 的商品详情、佣金、物流与定价逻辑，不能将 WB 商品 ID 送到 OZON。任务持久化字段是定价与条件的依据。返回格式沿用 `{code:0,data:[商品],message:''}`；被过滤返回空数组，真实错误返回非零 code。
+
+客户端已从 WB 取得 SPU/SKU 明细和包装信息。返回商品须保留 `id/spuId/formData`，补齐 `myActualProfitPercent`（%）和 `resMoney`（沿用现有人民币售价换算输入）。中文名保存在 `nameZh`。客户端校验包装及利润率范围；有条件而缺少对应数值时不保存。未设置的字段不参与筛选。
+
+保存继续调用 `POST /api/goods/autoTask/saveAutoPickRecords`，以 `taskId` 关联任务平台。服务端需保留上述 WB 字段，按 `taskId + spuId` 去重，每次请求保存一个 SPU，返回 `{code:0,data:{newCount:1}}`。重复 SPU 新增为 0 不计入目标。客户端每个保存成功的 SPU 至多累计 1，不按返回的 SKU 数量累加。
+
+## 店铺、配置与上架
+
+客户端从现有店铺和配置查询结果中按 `platform === 'WB'` 与当前账号过滤；WB 采集窗口使用独立 `persist:wb-collection` 会话。ERP 跳转根据平台指向 `test-wb.shopbang.cn` / `wb.shopbang.cn`。
+
+店铺列表沿用客户端规范：`client_id`、`shop_name`、`currency_code` 和 `warehouse: [{warehouse_id,name}]`。若 WB 数据源使用原生 `id` 仓库字段，服务端返回前需转换为 `warehouse_id`。
+
+WB 批量上架适配现有 `POST /api/goods/batchUpGoods/wb/batchWBCreateGoods`，解码每个 SPU 的 `formData`、展开 `goods_arr` 并保留 WB SKU 明细，使用 `warehouseId` 字段，不使用 OZON 上架路径。真实商品定价和上架须待 WB 筛选返回字段与该接口联调后验证。客户端不会在本地模拟测试中调用真实上架接口。
+
+## 验证与限制
+
+`npm run test:collection` 覆盖 WB URL 校验、金额与评分解析、去重、取消、无 OZON 跟卖请求、货源服务、包装/利润率筛选与生命周期。`npm run type-check` 和 Electron TypeScript 检查验证类型。
+
+WB 页面采集基于列表 DOM 卡片，尚未在真实 WB 登录会话中验证。页面结构变化可能需要调整选择器。无价格或无可用图片的卡片不进入图搜；页面持续无新增或连续触底时按现有规则收尾。页面登录或验证未完成会超时并在任务中报错，不会绕过验证。服务端实现后仍需验证真实类目、店铺、搜索分页、筛选定价、记录保存、自动上架及多平台并行运行。

@@ -9,6 +9,7 @@ class FakeContents extends EventEmitter {
   }
   destroyed = false
   stopped = false
+  readonly session = {}
   isDestroyed() {
     return this.destroyed
   }
@@ -75,7 +76,51 @@ const { MainWindowService } =
 const { WindowService } = await import('../../electron/services/collection/1688-window.services.js')
 const { BrowserWindowService } = await import('../../electron/services/common/browser-window.services.js')
 const { MainWindowService: InspectionWindowService } = await import('../../electron/services/inspection/main-window.services.js')
+const { WbWindowService } = await import('../../electron/services/wb/main-window.services.js')
 hooks.deregister()
+
+test('WB startup keeps the HTTP risk page open and waits for the site to retry before creating request services', async () => {
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+  const states: any[] = []
+  let observed = 0
+  const service = new WbWindowService(() => {}, state => { states.push(state); if (state.phase === 'waiting') entered.resolve() })
+  const opening = service.createCollectionWindow('https://www.wildberries.ru/catalog/test')
+  const win = FakeWindow.instances.at(-1)!
+  win.contents.executeJavaScript = async () => {
+    if (!observed++) return { kind:'blocked', retryAfterSeconds:13 } as any
+    await release.promise
+    return { kind:'ready' } as any
+  }
+  let settled = false
+  void opening.then(() => { settled = true })
+  win.contents.emit('did-fail-load', {}, -379, 'ERR_HTTP_RESPONSE_CODE_FAILURE', 'https://www.wildberries.ru/catalog/test', true)
+  win.contents.emit('dom-ready')
+  try {
+    await entered.promise
+    assert.equal(settled, false)
+    assert.equal(win.destroyed, false)
+    assert.equal(states[0].retryAfterSeconds, 13)
+    release.resolve()
+    await opening
+    assert.equal(states.at(-1).phase, 'ready')
+  } finally { release.resolve(); service.destroy() }
+})
+
+test('cancelling WB startup while the first page is blocked closes the window and releases listeners', async () => {
+  const entered = Promise.withResolvers<void>(), controller = new AbortController()
+  const service = new WbWindowService(() => {}, state => { if (state.phase === 'waiting') entered.resolve() })
+  const opening = service.createCollectionWindow('https://www.wildberries.ru/', controller.signal)
+  const rejected = assert.rejects(opening, /cancel WB startup/)
+  const win = FakeWindow.instances.at(-1)!
+  win.contents.executeJavaScript = async () => ({ kind:'blocked' }) as any
+  win.contents.emit('dom-ready')
+  await entered.promise
+  controller.abort(new Error('cancel WB startup'))
+  await rejected
+  assert.equal(win.destroyed, true)
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+  assert.equal(win.contents.listenerCount('did-fail-load'), 0)
+})
 
 class TestWindowService extends BrowserWindowService {
   scroll() { return this.scrollWindow() }

@@ -13,6 +13,8 @@ import { TaskCancelledError, TaskScope, abortableDelay } from '../common/task-sc
 import { isProductNetworkError } from '../common/ozon-parse.services.js'
 import type { VerificationState } from '../ozon/request-window.services.js'
 import { BaseDataRequestError } from './collection-errors.services.js'
+import { taskPlatform } from './platform.js'
+import { filterWbGoods } from '../wb/filter.services.js'
 
 const PROCESSING_HIGH_WATERMARK = 20
 
@@ -79,7 +81,7 @@ interface CollectionServices {
 }
 
 export interface CollectionDependencies {
-  createServices(onClosed: () => void, tableName: string, onVerification?: (state: VerificationState) => void): CollectionServices
+  createServices(onClosed: () => void, tableName: string, onVerification?: (state: VerificationState) => void, task?: Task): CollectionServices
   request(config: AxiosRequestConfig): Promise<any>
   save(
     data: { taskId: string; datas: any[] },
@@ -196,9 +198,15 @@ export class Collection {
         state => {
           if (this.scope.signal.aborted) return
           this.task.verification = state
-          const labels = { waiting: '等待验证', verifying: '滑块验证中', retrying: '恢复请求中', ready: '接口请求已恢复', failed: '接口验证或请求失败' }
-          this.outputLog(`${labels[state.phase]}${state.attempt ? `（${state.attempt}/3）` : ''}`)
+          if (state.reason === 'wb-page') {
+            const messages = { waiting: '等待 WB 风控页面自动重试', ready: 'WB 页面已恢复', failed: 'WB 页面风控等待超时', verifying: 'WB 页面等待中', retrying: 'WB 页面恢复中' }
+            this.outputLog(`${messages[state.phase]}${state.retryAfterSeconds == null ? '' : `（${state.retryAfterSeconds}秒）`}`)
+            return
+          }
+          const labels = { waiting: '等待验证', verifying: taskPlatform(this.task) === 'WB' ? 'WB 会话恢复中' : '滑块验证中', retrying: '恢复请求中', ready: '接口请求已恢复', failed: '接口验证或请求失败' }
+          this.outputLog(`${labels[state.phase]}${state.attempt && taskPlatform(this.task) !== 'WB' ? `（${state.attempt}/3）` : ''}`)
         },
+        this.task,
       )
       this.items = new TaskQueueService(this.sourceHandle, 3, {
         label: '1688图搜',
@@ -286,7 +294,8 @@ export class Collection {
     await this.step(() => this.runtime.excel.DeleteFilled(), '初始化表格')
     this.task.tableFilePath = undefined
     this.task.autoResult = undefined
-    const categoryMode = this.task.isUseCategorySelect === 0
+    const isWb = taskPlatform(this.task) === 'WB'
+    const categoryMode = !isWb && this.task.isUseCategorySelect === 0
     if (!categoryMode) {
       await this.scope.run(
         (signal) =>
@@ -294,7 +303,7 @@ export class Collection {
             this.task.targetUrl || 'https://www.ozon.ru',
             signal,
           ),
-        120_000,
+        isWb ? 310_000 : 120_000,
         '创建采集窗口',
       )
     }
@@ -305,7 +314,7 @@ export class Collection {
     this.scope.check()
     this.actor.send({ type: 'COLLECTED' })
     await this.waitForAllTasks()
-    if (!categoryMode && this.task.expendType && !this.targetReached) {
+    if (!isWb && !categoryMode && this.task.expendType && !this.targetReached) {
       this.actor.send({ type: 'EXPAND' })
       await this.produceUntilTarget(() => this.expendShop())
       this.scope.check()
@@ -393,7 +402,7 @@ export class Collection {
     this.productLogs.set(id, {
       started: now, stage: '等待商品处理', waitingSince: now, queueWaitMs: 0,
       operations: {}, activeOperations: new Map(), name: goods.nameLabel ?? goods.name,
-      url: goods.href ?? goods.link ?? `https://www.ozon.ru/product/${id}`,
+      url: goods.url ?? goods.href ?? goods.link ?? `https://www.ozon.ru/product/${id}`,
     })
   }
 
@@ -692,7 +701,7 @@ export class Collection {
 
   private async processData(base: any[], signal: AbortSignal) {
     signal.throwIfAborted()
-    const filtered = !this.task.aiSelectType
+    const filtered = taskPlatform(this.task) !== 'WB' && !this.task.aiSelectType
       ? await this.runtime.data.aiFilterData(base)
       : await this.runtime.data.filterData(base, this.task)
     signal.throwIfAborted()
@@ -725,7 +734,7 @@ export class Collection {
     if (this.targetReached) return
     const source = await this.runProductStage('1688图搜', () => this.runtime.source.createWindow(
       this.task.sourceType,
-      goods.cover,
+      goods.image ?? goods.cover,
       signal,
       { taskId: this.task._id, goodsId: goods.id, onStage: stage => {
         const context = this.productLogs.get(String(goods.id))
@@ -747,6 +756,7 @@ export class Collection {
       {
         taskId: this.task._id,
         upMode: this.task.upMode,
+        ...(taskPlatform(this.task) === 'WB' ? { platform: 'WB' as const } : {}),
         reqDatas: [
           {
             ...goods,
@@ -762,13 +772,16 @@ export class Collection {
       signal,
     ), goods.id)
     signal.throwIfAborted()
-    if (!detail.length) this.finishProcessing(goods.id, true, { status: '失败', message: '服务端商品筛选无结果' })
+    const accepted = taskPlatform(this.task) === 'WB' ? filterWbGoods(detail, this.task, true) : detail
+    if (!accepted.length) this.finishProcessing(goods.id, true, taskPlatform(this.task) === 'WB'
+      ? { status: '成功', message: '商品未通过详情筛选，已跳过' }
+      : { status: '失败', message: '服务端商品筛选无结果' })
     if (!this.targetReached) {
-      for (const item of detail) {
+      for (const item of accepted) {
         const id = String(item.id)
         if (this.processing.has(id)) this.processing.set(id, 'saving')
       }
-      this.writes?.addTask(detail)
+      this.writes?.addTask(accepted)
     }
   }
 
@@ -792,7 +805,9 @@ export class Collection {
 
   private saveGoods = async (goods: any, signal: AbortSignal) => {
     signal.throwIfAborted()
-    if (this.targetReached || this.saved.has(goods.id)) return
+    if (taskPlatform(this.task) === 'WB' && !goods.spuId) throw new Error('WB 商品缺少 SPU ID，无法保存')
+    const saveKey = taskPlatform(this.task) === 'WB' ? String(goods.spuId) : goods.id
+    if (this.targetReached || this.saved.has(saveKey)) return
     const scope = new TaskScope(signal)
     let reservation: symbol | undefined
     try {
@@ -810,8 +825,8 @@ export class Collection {
         )
       }
       if (count > 0) {
-        this.saved.set(goods.id, goods)
-        this.targetData += count
+        this.saved.set(saveKey, goods)
+        this.targetData += taskPlatform(this.task) === 'WB' ? 1 : count
       }
       this.finishProcessing(goods.id, false, {
         status: '成功',

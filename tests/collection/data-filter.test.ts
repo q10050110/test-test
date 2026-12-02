@@ -22,6 +22,32 @@ const hooks = registerHooks({
 const { DataProcessService } = await import('../../electron/services/collection/data-filter.services.js')
 hooks.deregister()
 
+test('WB base data and filters never call OZON data services', async () => {
+  const service = new DataProcessService('WB')
+  request = async () => { throw new Error('unexpected network call') }
+  const base = await service.getBaseData([{ id: '123', price: 20, rating: 4.5 }])
+  assert.equal(base[0].id, '123')
+  const filtered = await service.filterData(base, { salePriceMin: 10, ratingMin: 4 } as any)
+  assert.equal(filtered.length, 1)
+})
+
+test('WB detail requests carry platform and retain card data after backend enrichment', async () => {
+  const requests: any[] = []
+  request = async config => {
+    requests.push(config)
+    return config.url.includes('translateText') ? { data: '收纳盒' } : { data: [{ id: '123', weight: 0.5, resMoney: 100 }] }
+  }
+  const result = await new DataProcessService('WB').getDetailData({ taskId: 'wb-task', upMode: 1,
+    reqDatas: [{ id: '123', spuId: '900', price: 1299, name: 'Органайзер', platform: 'WB', formData: 'export-data' }] })
+  assert.equal(requests[0].url, '/api/auto/filterGoods/goodsFilter')
+  assert.equal(requests[0].data.platform, 'WB')
+  assert.equal(result[0].price, 1299)
+  assert.equal(result[0].weight, 0.5)
+  assert.equal(result[0].nameZh, '收纳盒')
+  assert.equal(result[0].spuId, '900')
+  assert.equal(result[0].formData, 'export-data')
+})
+
 test('base-data request errors preserve the original network or API reason', async () => {
   for (const cause of [Object.assign(new Error('timeout of 10000ms exceeded'), { code: 'ECONNABORTED' }), '当前网络不可用']) {
     request = async () => { throw cause }

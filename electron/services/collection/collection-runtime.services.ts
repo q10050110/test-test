@@ -8,17 +8,21 @@ import log from '../../log/business.js'
 import { autoSaveData, autoUpGoods } from './interface.services.js'
 import { memoryMonitor } from '../common/memory-monitor.services.js'
 import type { CollectionDependencies } from './collection.services.js'
+import { WbWindowService } from '../wb/main-window.services.js'
+import { WbParseService } from '../wb/parse.services.js'
+import { taskPlatform } from './platform.js'
 
 /** Electron 依赖留在组装层，生命周期和队列可直接在 Node 中测试。 */
 export const collectionDependencies: CollectionDependencies = {
-  createServices(onClosed, tableName, onVerification) {
-    const main = new MainWindowService(onClosed, onVerification)
-    const parse = new ParseService(main, log)
+  createServices(onClosed, tableName, onVerification, task) {
+    const platform = taskPlatform(task ?? {})
+    const main = platform === 'WB' ? new WbWindowService(onClosed, onVerification) : new MainWindowService(onClosed, onVerification)
+    const parse = platform === 'WB' ? new WbParseService(main, log, task?.sourceServices) : new ParseService(main, log)
     return {
       main,
       parse,
       source: new WindowService(parse),
-      data: new DataProcessService(),
+      data: new DataProcessService(platform),
       excel: new ExcelService(tableName),
     }
   },

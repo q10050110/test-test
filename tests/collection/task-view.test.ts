@@ -67,3 +67,8 @@ test('verification is visible while running and never overrides stopping or clea
   row.verification = { phase: 'ready' }
   assert.equal(getTaskViewStatus(row).label, '执行中')
 })
+test('WB page countdown appears during initialization and yields to stopping', () => {
+  const row = task({ platform:'WB', phase:'initializing', verification:{ phase:'waiting', reason:'wb-page', retryAfterSeconds:13 } })
+  assert.equal(getTaskViewStatus(row).label, '等待 WB 页面重试（13秒）')
+  assert.equal(getTaskViewStatus(row, true).label, '终止中')
+})

@@ -123,6 +123,23 @@ function setup(concurrency = 1) {
   return { manager, add }
 }
 
+test('WB manager forwards task fields and keeps the platform when backend returns only an ID', async () => {
+  const { manager } = setup()
+  const calls: any[] = []
+  request = async config => { calls.push(config); return { data: { taskId: 'wb-new' } } }
+  await manager.addTask({ platform: 'WB', taskName: 'WB', targetUrl: 'https://www.wildberries.ru/seller/123', pricingMode: 'preset', myProfitPercent: 20 })
+  assert.equal(calls[0].data.platform, 'WB')
+  assert.equal(manager.getTask('wb-new').platform, 'WB')
+  assert.equal(manager.getTask('wb-new').myProfitPercent, 20)
+  await manager.stopAllTasks()
+})
+
+test('WB manager rejects URLs without the required prefix before contacting backend', async () => {
+  const { manager } = setup()
+  request = async () => { throw new Error('must not contact backend') }
+  await assert.rejects(manager.addTask({ platform: 'WB', targetUrl: 'https://www.ozon.ru' }), /https:\/\/www\.wildberries\.ru\//)
+})
+
 test('manager starts four tasks together and queues the fifth until a slot is released', async () => {
   const { manager, add } = setup(4)
   const ids = ['a', 'b', 'c', 'd', 'e']
