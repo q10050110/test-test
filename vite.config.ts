@@ -15,7 +15,13 @@ import postcssPxToRem from 'postcss-pxtorem'
 export default defineConfig({
   plugins: [
     tailwindcss(),
-    vue(),
+    vue({
+      template: {
+        compilerOptions: {
+          isCustomElement: (tag) => tag === 'webview',
+        },
+      },
+    }),
     vueJsx(),
     vueDevTools(),
     AutoImport({

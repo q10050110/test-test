@@ -44,10 +44,30 @@ export const createWindow = () => {
       contextIsolation: true, // 启用上下文隔离
       preload: preloadPath,
       sandbox: true,
+      webviewTag: true,
     },
   })
 
   log.info('BrowserWindow 实例创建成功')
+
+  mainWindow.webContents.on('will-attach-webview', (event, webPreferences, params) => {
+    let agreementUrl: URL
+    try {
+      agreementUrl = new URL(params.src)
+      agreementUrl.searchParams.delete('_t')
+    } catch {
+      event.preventDefault()
+      return
+    }
+    if (agreementUrl.href !== 'https://ozon.shopbang.cn/#/vipAgreement') {
+      event.preventDefault()
+      return
+    }
+    delete webPreferences.preload
+    webPreferences.nodeIntegration = false
+    webPreferences.contextIsolation = true
+    webPreferences.sandbox = true
+  })
 
   // 注册 IPC 处理器
   try {

@@ -126,7 +126,7 @@ export class OzonRequestWindowService extends BrowserWindowService {
     let response = initial
     for (let attempt = 1; attempt <= MAX_SLIDER_ATTEMPTS; attempt++) {
       signal.throwIfAborted()
-      emit({ phase: 'verifying', attempt })
+      let verificationStarted = false
       try {
         const redirect = response.redirected && response.url !== url && new URL(response.url).origin === this.origin
         if (redirect && this.browserWindow && !this.browserWindow.isDestroyed()) await this.navigate(response.url, signal)
@@ -135,18 +135,34 @@ export class OzonRequestWindowService extends BrowserWindowService {
           await this.ensureWindow(signal)
         }
         const wc = this.browserWindow!.webContents
-        await this.slider.prepare(wc, signal)
-        if (await this.slider.hasChallenge(wc, signal)) {
-          const result = await this.slider.verify(wc, signal)
-
-          await abortableDelay(this.options.settleMs ?? 1000, signal)
-        }
+        const waiting = new TaskScope(signal)
+        try {
+          const recovered = await waiting.run(async innerSignal => {
+            while (true) {
+              await this.slider.prepare(wc, innerSignal)
+              if (await this.slider.hasChallenge(wc, innerSignal)) return undefined
+              const probe = await this.fetch(url, innerSignal)
+              if (this.isData(probe)) return probe
+              if (!this.needsRecovery(probe)) throw new Error(`OZON 接口返回 HTTP ${probe.status}`)
+              // DOM 就绪不代表滑块已生成；同一窗口继续等待，不消耗验证次数。
+              await abortableDelay(1000, innerSignal)
+            }
+          }, this.options.loadTimeoutMs ?? 120_000, '等待验证页面就绪')
+          if (recovered) return recovered
+        } finally { waiting.stop() }
+        verificationStarted = true
+        emit({ phase: 'verifying', attempt })
+        const result = await this.slider.verify(wc, signal)
+        log.info('OZON 滑块拖动结果:', { attempt, ...result })
+        await abortableDelay(this.options.settleMs ?? 1000, signal)
         emit({ phase: 'retrying', attempt })
         response = await this.fetch(url, signal)
         if (this.isData(response)) return response
         if (!this.needsRecovery(response)) throw new Error(`OZON 接口返回 HTTP ${response.status}`)
       } catch (error) {
         signal.throwIfAborted()
+        log.warn('OZON 验证恢复步骤失败:', { attempt, verificationStarted, message: error instanceof Error ? error.message : String(error) })
+        if (!verificationStarted) throw error
       }
     }
     throw new OzonVerificationError()

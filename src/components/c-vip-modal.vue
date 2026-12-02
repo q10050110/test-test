@@ -3,18 +3,66 @@ import { useUserStore } from '@/stores'
 import { QuestionCircleOutlined, LoadingOutlined } from '@ant-design/icons-vue'
 import type { Response } from '@/types'
 import type { VipInfo, VipPayInfo, VipResult, VipPayResult } from '@/types/user'
-import { Modal } from 'ant-design-vue'
+import { Modal, message as AntMessage } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import feedback from '@/utils/feedback'
 import VueQrcode from 'vue-qrcode'
 const userStore = useUserStore()
 const loading = ref(false)
+const hasAgreed = ref(false)
 // 当前选中的会员类型（不是配置数组下标）
 const selectedCard = ref(1)
 const tableList = ref<VipInfo[]>([])
 
+const agreementUrl = ref('https://ozon.shopbang.cn/#/vipAgreement')
+const agreementVisible = ref(false)
+const agreementLoading = ref(false)
+const agreementLoadFailed = ref(false)
+const agreementLoadKey = ref(0)
+
 const goAgreement = () => {
-  window.electronAPI.sendMessage('open-url', 'https://ozon.shopbang.cn/#/vipAgreement')
+  agreementUrl.value = `https://ozon.shopbang.cn/?_t=${Date.now()}#/vipAgreement`
+  agreementLoading.value = true
+  agreementLoadFailed.value = false
+  agreementVisible.value = true
+}
+
+const checkAgreement = () => {
+  if (hasAgreed.value) return true
+  AntMessage.warning(
+    h('span', [
+      '请阅读并勾选我已阅读并同意',
+      h(
+        'a',
+        {
+          href: agreementUrl.value,
+          onClick: (event: MouseEvent) => {
+            event.preventDefault()
+            goAgreement()
+          },
+        },
+        '《会员服务协议》',
+      ),
+    ]),
+  )
+  return false
+}
+
+const retryAgreement = () => {
+  agreementUrl.value = `https://ozon.shopbang.cn/?_t=${Date.now()}#/vipAgreement`
+  agreementLoading.value = true
+  agreementLoadFailed.value = false
+  agreementLoadKey.value++
+}
+
+const handleAgreementLoadError = (event: Event) => {
+  const { isMainFrame, errorCode } = event as Event & {
+    isMainFrame: boolean
+    errorCode: number
+  }
+  if (!isMainFrame || errorCode === -3) return
+  agreementLoading.value = false
+  agreementLoadFailed.value = true
 }
 
 // 选择会员
@@ -95,6 +143,7 @@ const payExpire = (expireTime: string) => {
   })
 }
 const payHandle = async () => {
+  if (!checkAgreement()) return
   if (!userStore.checkVipPurchase()) return
   const { data, code, message } = await window.electronAPI.invoke<Response<VipResult>>('pay-vip', {
     auto_vip_type: selectedCard.value,
@@ -112,6 +161,7 @@ const payHandle = async () => {
   }
 }
 const getPayInfo = async () => {
+  if (!checkAgreement()) return
   if (!userStore.checkVipPurchase()) return
   if (userStore.user?.auto_vip_type && selectedCard.value === 1)
     return feedback.warning('您已经是会员，不能开通体验卡会员')
@@ -183,6 +233,7 @@ const refreshQrcode = async () => {
 watch(
   () => userStore.hasShowVipModal,
   async (val, _oldVal, onCleanup) => {
+    hasAgreed.value = false
     if (val) {
       let active = true
       onCleanup(() => {
@@ -209,6 +260,7 @@ watch(
         if (active) loading.value = false
       }
     } else {
+      agreementVisible.value = false
       clearInterval(timer.value)
       timer.value = undefined
       clearInterval(resultTimer.value)
@@ -364,9 +416,10 @@ const formatData = (date: number | string) => {
                 {{ currentSelectVipInfo?.auto_vip_type !== 1 ? '立即支付' : '立即开通' }}</a-button
               >
               <div class="payment-instructions">
-                支付即视为你同意
-                <a href="javascript:;" class="agreement-link" @click="goAgreement">会员协议</a>
-                条例
+                <a-checkbox v-model:checked="hasAgreed">我已阅读并同意</a-checkbox>
+                <a :href="agreementUrl" class="agreement-link" @click.prevent="goAgreement"
+                  >《会员服务协议》</a
+                >
               </div>
             </div>
             <div class="qr-code-container" v-else>
@@ -399,9 +452,10 @@ const formatData = (date: number | string) => {
                 使用
                 <span style="color: #333; font-size: 14px; font-weight: 500">微信/支付宝</span>
                 扫码支付<br />
-                支付即视为你同意
-                <a href="javascript:;" class="agreement-link" @click="goAgreement">会员协议</a>
-                条例
+                已阅读并同意
+                <a :href="agreementUrl" class="agreement-link" @click.prevent="goAgreement"
+                  >《会员服务协议》</a
+                >
               </div>
             </div>
           </div>
@@ -409,6 +463,35 @@ const formatData = (date: number | string) => {
       </div>
     </div>
     <div class="mask"></div>
+    <a-modal
+      v-if="agreementVisible"
+      v-model:open="agreementVisible"
+      title="会员服务协议"
+      :footer="null"
+      :maskClosable="false"
+      centered
+      style="width: 900px; max-width: 90vw; -webkit-app-region: no-drag"
+    >
+      <div class="agreement-content">
+        <webview
+          :key="agreementLoadKey"
+          :src="agreementUrl"
+          class="agreement-webview"
+          partition="vip-agreement"
+          @did-start-loading="agreementLoading = true"
+          @did-stop-loading="agreementLoading = false"
+          @did-fail-load="handleAgreementLoadError"
+        ></webview>
+        <div v-if="agreementLoadFailed" class="agreement-status">
+          <span>协议加载失败，请检查网络后重试</span>
+          <a-button @click="retryAgreement">重新加载</a-button>
+        </div>
+        <div v-else-if="agreementLoading" class="agreement-status">
+          <LoadingOutlined />
+          <span>协议加载中...</span>
+        </div>
+      </div>
+    </a-modal>
   </div>
 </template>
 
@@ -685,6 +768,29 @@ const formatData = (date: number | string) => {
 
 .agreement-link {
   color: #1f5fff;
+}
+
+.agreement-content {
+  position: relative;
+  height: 65vh;
+}
+
+.agreement-webview {
+  display: flex;
+  width: 100%;
+  height: 100%;
+}
+
+.agreement-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: #fff;
+  color: #666;
 }
 
 .vip-main {
