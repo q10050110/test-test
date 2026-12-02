@@ -271,6 +271,69 @@ test('a rebuilt window without a slider resumes only after a successful API prob
   finally { f.worker.destroy() }
 })
 
+test('a delayed slider waits in the same window without consuming verification attempts', async () => {
+  let blocked = true, visible = false
+  const pending = Promise.withResolvers<void>()
+  const f = fixture(async () => { blocked = false; return { success: true } })
+  const worker = new OzonRequestWindowService({}, entry, state => f.states.push(state), {
+    slider: f.slider, loadTimeoutMs: 3000, requestTimeoutMs: 100, settleMs: 0,
+  })
+  f.slider.hasChallenge = async () => { if (!visible) pending.resolve(); return visible }
+  respond = () => blocked ? forbidden() : good()
+  const running = worker.request(api)
+  try {
+    await pending.promise
+    await new Promise(setImmediate)
+    assert.equal(FakeWindow.instances.length, 2)
+    assert.equal(f.attempts(), 0)
+    assert.equal(f.states.some(state => state.phase === 'verifying'), false)
+    visible = true
+    assert.equal((await running).success, true)
+    assert.equal(FakeWindow.instances.length, 2)
+    assert.equal(f.attempts(), 1)
+  } finally { worker.destroy(); f.worker.destroy(); await running.catch(() => undefined) }
+})
+
+test('verification readiness timeout keeps its reason and never burns three verification attempts', async () => {
+  const f = fixture()
+  const worker = new OzonRequestWindowService({}, entry, undefined, {
+    slider: { ...f.slider, hasChallenge: async () => false },
+    loadTimeoutMs: 50, requestTimeoutMs: 100, settleMs: 0,
+  })
+  respond = () => forbidden()
+  try {
+    await assert.rejects(worker.request(api), /等待验证页面就绪超时/)
+    assert.equal(f.attempts(), 0)
+    assert.equal(FakeWindow.instances.length, 2)
+  } finally { worker.destroy(); f.worker.destroy() }
+})
+
+test('preparation errors keep their original reason instead of being reported as three failed drags', async () => {
+  const f = fixture(), failure = new Error('准备验证页面超时')
+  f.slider.prepare = async () => { throw failure }
+  respond = () => forbidden()
+  try {
+    await assert.rejects(f.worker.request(api), error => error === failure)
+    assert.equal(f.attempts(), 0)
+    assert.equal(FakeWindow.instances.length, 2)
+  } finally { f.worker.destroy() }
+})
+
+test('cancelling while the slider is absent interrupts waiting without reopening the window', async () => {
+  const f = fixture(), pending = Promise.withResolvers<void>(), controller = new AbortController()
+  f.slider.hasChallenge = async () => { pending.resolve(); return false }
+  respond = () => forbidden()
+  const running = f.worker.request(api, controller.signal)
+  const rejected = assert.rejects(running, /cancel pending slider/)
+  try {
+    await pending.promise
+    controller.abort(new Error('cancel pending slider'))
+    await rejected
+    assert.equal(f.attempts(), 0)
+    assert.equal(FakeWindow.instances.length, 2)
+  } finally { f.worker.destroy(); await running.catch(() => undefined) }
+})
+
 test('new requests remain paused while verification runs', async () => {
   const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
   let blocked = true
@@ -553,7 +616,8 @@ test('category API-only requests recover from 403 inside the shared window', asy
     assert.equal(FakeWindow.instances.length, 2)
     assert.ok(FakeWindow.instances.every(win => win.options.webPreferences.session === defaultSession))
     assert.ok(FakeWindow.instances[0]!.destroyed)
-    assert.ok(states.some(state => state.phase === 'verifying'))
+    assert.ok(states.some(state => state.phase === 'waiting'))
+    assert.equal(states.some(state => state.phase === 'verifying'), false)
     assert.equal(states.at(-1).phase, 'ready')
     assert.equal(requests.length, 2)
     assert.equal(requests[0], requests[1])
