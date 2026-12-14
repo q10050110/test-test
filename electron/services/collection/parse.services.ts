@@ -123,7 +123,6 @@ export class ParseService extends OzonParseService {
       const sourcePrice = isNaN(Number(price)) ? 0 : price
       return { link1688, sourcePrice, cover2 }
     } catch (error) {
-
       return { link1688: '', sourcePrice: '', cover2: '' }
     }
   }

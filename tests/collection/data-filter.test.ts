@@ -31,21 +31,34 @@ test('WB base data and filters never call OZON data services', async () => {
   assert.equal(filtered.length, 1)
 })
 
-test('WB detail requests carry platform and retain card data after backend enrichment', async () => {
+test('WB detail uses goodsFilter2 and retains card data after backend enrichment', async () => {
   const requests: any[] = []
   request = async config => {
     requests.push(config)
     return config.url.includes('translateText') ? { data: '收纳盒' } : { data: [{ id: '123', weight: 0.5, resMoney: 100 }] }
   }
-  const result = await new DataProcessService('WB').getDetailData({ taskId: 'wb-task', upMode: 1,
+  const result = await new DataProcessService('WB').getDetailData({ taskId: 'wb-task',
     reqDatas: [{ id: '123', spuId: '900', price: 1299, name: 'Органайзер', platform: 'WB', formData: 'export-data' }] })
-  assert.equal(requests[0].url, '/api/auto/filterGoods/goodsFilter')
-  assert.equal(requests[0].data.platform, 'WB')
+  assert.equal(requests[0].url, '/api/auto/filterGoods/goodsFilter2')
+  assert.deepEqual(Object.keys(requests[0].data).sort(), ['reqDatas', 'taskId'])
   assert.equal(result[0].price, 1299)
   assert.equal(result[0].weight, 0.5)
   assert.equal(result[0].nameZh, '收纳盒')
   assert.equal(result[0].spuId, '900')
   assert.equal(result[0].formData, 'export-data')
+})
+
+test('all detail requests use goodsFilter2 regardless of platform or legacy upMode', async () => {
+  const calls: any[] = []
+  request = async config => { calls.push(config); return { data: [] } }
+  for (const platform of ['OZON', 'WB'] as const) {
+    for (const upMode of [undefined, 1, 2]) {
+      await new DataProcessService(platform).getDetailData({ taskId: 'task', reqDatas: [{ id: '1' }], upMode } as any)
+      assert.equal(calls.at(-1).url, '/api/auto/filterGoods/goodsFilter2')
+      assert.deepEqual(calls.at(-1).data, { taskId: 'task', reqDatas: [{ id: '1' }] })
+    }
+  }
+  assert.equal(calls.length, 6)
 })
 
 test('base-data request errors preserve the original network or API reason', async () => {

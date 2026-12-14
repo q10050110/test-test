@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { QuestionCircleOutlined, SwapOutlined, EditOutlined } from '@ant-design/icons-vue'
+import { QuestionCircleOutlined, EditOutlined } from '@ant-design/icons-vue'
 import type { FormInstance } from 'ant-design-vue'
 import type { ShowSearchType } from 'ant-design-vue/es/cascader'
 import type { Rule } from 'ant-design-vue/es/form'
@@ -14,6 +14,9 @@ import type {
   CategoryList,
 } from '@/types/selectGoods'
 import feedback from '@/utils/feedback'
+import PricingSourceFields from './pricingSourceFields.vue'
+import { pricingForForm, pricingPayload } from '../../../../electron/services/collection/pricing-settings'
+import { taskSourceServices } from '../../../../electron/services/collection/source-settings'
 import { getShopCurCode } from '@/enums/index'
 import { useUserStore } from '@/stores'
 const props = defineProps<{
@@ -45,6 +48,10 @@ const initData = ref<Task>({
   rubExpressPrice: undefined,
   elsePercent: undefined,
   sourceType: '0',
+  sourceService: [],
+  pricingMode: 'filter',
+  profitMin: undefined,
+  profitMax: undefined,
   targetCount: undefined,
   targetProfitPercent: undefined,
   brandType: '2',
@@ -82,10 +89,6 @@ const initData = ref<Task>({
   aiSelectType: 0,
   expendType: false,
   expendShopCount: 1,
-  basePriceType: 'originSale',
-  rejustType: 'fixed',
-  rejustValue: undefined,
-  upMode: 2,
   nullableRedemptionRateMax: undefined,
   nullableRedemptionRateMin: undefined,
   ratingMax: undefined,
@@ -111,26 +114,6 @@ const tooltipLines = ['ai根据商品的竞争力、热度、上架时间等维�
 const defaultLines = [
   '系统预设选品条件，用于快速筛选出比较有潜力的商品。',
   '可按需修改条件，精准筛选目标商品。',
-]
-const priceType = [
-  {
-    label: '商品售价',
-    value: 'originSale',
-  },
-  {
-    label: '跟卖最低价',
-    value: 'followMin',
-  },
-]
-const regulatingType = [
-  {
-    label: '固定值',
-    value: 'fixed',
-  },
-  {
-    label: '百分比',
-    value: 'precent',
-  },
 ]
 const formData = ref<Task>({ ...initData.value })
 const conditionFormData = ref<ConditionForm>({
@@ -207,13 +190,13 @@ const rules: Record<string, Rule[]> = {
     },
   ], */
   sourceType: [{ required: true, message: '请选择货源排序', trigger: ['change', 'blur'] }],
-  basePriceType: [{ required: true, message: '请选择定价基准', trigger: ['change', 'blur'] }],
-  rejustType: [{ required: true, message: '请选择调整方式', trigger: ['change', 'blur'] }],
-  rejustValue: [{ required: true, message: '请输入调整值', trigger: ['change', 'blur'] }],
   // targetProfitPercent: [{ required: true, message: '请输入利润率大于', trigger: ['change', 'blur'] }]
 }
 
-const openDialog = () => (open.value = true)
+const openDialog = () => {
+  formData.value = { ...formData.value, ...pricingForForm(formData.value), sourceType: String(formData.value.sourceType ?? '0'), sourceService: taskSourceServices(formData.value) }
+  open.value = true
+}
 
 // 创建采集任务
 const formRef = ref<FormInstance>()
@@ -459,20 +442,11 @@ const saveHandle = async (type: 'save' | 'execute') => {
   if (formData.value.isUseAutoUpGoods) {
     if (!formData.value.client_id && !formData.value.upDataConfigId)
       return feedback.error('您当前已开启自动上架，请完善上架配置信息')
-    if (
-      !formData.value.myProfitPercent &&
-      formData.value.myProfitPercent !== 0 &&
-      formData.value.upMode !== 2
-    )
-      return feedback.error('您当前已开启自动上架，请填写我的利润率')
   }
-
-  if (formData.value.upMode === 2) {
-    if (!formData.value.basePriceType) return feedback.error('请选择商品价格类型')
-    if (!formData.value.rejustType) return feedback.error('请选择商品价格类型')
-    if (!formData.value.rejustValue && formData.value.rejustValue !== 0)
-      return feedback.error('请填写商品价格调整值')
-  }
+  if (formData.value.pricingMode === 'filter' && formData.value.profitMin != null && formData.value.profitMax != null && formData.value.profitMin > formData.value.profitMax)
+    return feedback.error('利润率最小值不能超过最大值')
+  if (formData.value.pricingMode === 'preset' && formData.value.myProfitPercent == null)
+    return feedback.error('请填写预设利润率')
 
   if (formData.value.expendType && !formData.value.expendShopCount)
     return feedback.error('请填写需要拓展的店铺数量')
@@ -486,8 +460,8 @@ const saveHandle = async (type: 'save' | 'execute') => {
     return feedback.error('最小值不能超过最大值')
   }
 
-  if (+(formData.value.myProfitPercent || 0) + +(formData.value.elsePercent || 0) > 100) {
-    return feedback.error('利润率与其他费用加起来不能大于100%')
+  if (formData.value.pricingMode === 'preset' && +(formData.value.myProfitPercent || 0) + +(formData.value.elsePercent || 0) >= 100) {
+    return feedback.error('利润率与其他费用合计必须小于100%')
   }
 
   submitting.value = true
@@ -500,7 +474,8 @@ const saveHandle = async (type: 'save' | 'execute') => {
       >('get-today-balance', {})
       if (!countData?.remain_day_pick_count) return feedback.error('选品额度已达上限，任务无法执行')
     }
-    const data = JSON.parse(JSON.stringify(formData.value))
+    const data = JSON.parse(JSON.stringify({ ...formData.value, ...pricingPayload(formData.value),
+      upMode: undefined, rejustType: undefined, rejustValue: undefined, targetProfitPercent: undefined, targetProfitPercentMax: undefined }))
     const { code, message } =
       type === 'execute'
         ? await window.electronAPI.invoke<any>('collection-create-and-start', { data, type })
@@ -518,25 +493,6 @@ const saveHandle = async (type: 'save' | 'execute') => {
   }
 }
 
-/* 切换新旧版 */
-const changeVersion = computed({
-  get() {
-    return formData.value.upMode
-  },
-  set(val) {
-    if (val === 1) {
-      formData.value.basePriceType = undefined
-      formData.value.rejustType = undefined
-      formData.value.rejustValue = undefined
-    } else {
-      formData.value.myProfitPercent = undefined
-    }
-    formData.value.internalExpress = undefined
-    formData.value.rubExpressPrice = undefined
-    formData.value.elsePercent = undefined
-    formData.value.upMode = val
-  },
-})
 /* 自动上架 */
 // 切换自动上架配置时清空之前的配置信息
 const changeMode = computed({
@@ -573,12 +529,6 @@ const modeChangeHandle = (val: 0 | 1) => {
 // 跳转到ERP配置页
 const goErp = () => {
   window.electronAPI.sendMessage('go-erp', 'upGoodsSetting')
-}
-
-const changeHandle = (val?: 'followMin' | 'originSale') => {
-  formData.value.rejustType = val ? formData.value.rejustType : undefined
-  formData.value.basePriceType = undefined
-  formData.value.basePriceType = val
 }
 
 const autoUpHandle = async (val: any) => {
@@ -829,253 +779,7 @@ defineExpose({
               </a-row>
             </div>
           </section>
-          <!-- 商品定价 -->
-          <section>
-            <h3 class="section-title">
-              <div>
-                <span style="margin-right: 5px">商品定价</span>
-                <a-tooltip title="对符合条件的商品，进行定价">
-                  <QuestionCircleOutlined class="info-icon" />
-                </a-tooltip>
-              </div>
-            </h3>
-            <div class="form-section">
-              <div class="mb-15">
-                <a-radio-group v-model:value="changeVersion">
-                  <a-radio :value="2">新版本</a-radio>
-                  <a-radio :value="1">旧版本</a-radio>
-                </a-radio-group>
-              </div>
-              <div v-if="formData.upMode === 1">
-                <a-row :gutter="[16, 16]" class="mb-15">
-                  <a-col :span="12">
-                    <a-form-item name="myProfitPercent">
-                      <template #label>
-                        <label class="flex-center">
-                          我的利润率
-                          <a-tooltip
-                            title="利润率就是利润/售价，利润：售价 - （货源+其他费用+国内运费+尾程派送+国际物流费+rfbs佣金）"
-                          >
-                            <QuestionCircleOutlined class="info-icon" />
-                          </a-tooltip>
-                        </label>
-                      </template>
-                      <a-input-number
-                        placeholder="请输入利润率"
-                        v-model:value="formData.myProfitPercent"
-                        :min="0"
-                        :max="100"
-                        style="width: 100%"
-                        addon-after="%"
-                      />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="国际物流" name="internalExpress">
-                      <a-select
-                        placeholder="请选择物流"
-                        v-model:value="formData.internalExpress"
-                        allowClear
-                        :get-popup-container="(triggerNode) => triggerNode.parentNode"
-                      >
-                        <a-select-option
-                          :value="item.value"
-                          v-for="item in logisticsSimpleList"
-                          :key="item.value"
-                        >
-                          {{ item.label }}
-                        </a-select-option>
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="[16, 16]">
-                  <a-col :span="12">
-                    <a-form-item label="国内运费" name="rubExpressPrice">
-                      <a-input-number
-                        placeholder="请输入国内运费+代贴单"
-                        v-model:value="formData.rubExpressPrice"
-                        :min="0"
-                        style="width: 100%"
-                        addon-after="￥"
-                      />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="12">
-                    <a-form-item label="其他（提现、货损等）" name="elsePercent">
-                      <a-input-number
-                        placeholder="请输入其他费用"
-                        v-model:value="formData.elsePercent"
-                        :min="0"
-                        :max="100"
-                        style="width: 100%"
-                        addon-after="%"
-                      />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-              </div>
-              <div v-else>
-                <a-row :gutter="[16, 16]" class="mb-15">
-                  <a-col :span="8">
-                    <a-form-item>
-                      <template #label>
-                        <label class="flex-center">
-                          定价基准
-                          <a-tooltip
-                            title="以符合条件的商品售价或跟卖最低价为定价基准，配合后面的调整方式和调整值得到最终定价"
-                          >
-                            <QuestionCircleOutlined class="info-icon" />
-                          </a-tooltip>
-                        </label>
-                      </template>
-                      <a-select
-                        placeholder="请选择"
-                        v-model:value="formData.basePriceType"
-                        allowClear
-                        :get-popup-container="(triggerNode) => triggerNode.parentNode"
-                        @change="changeHandle($event as 'followMin' | 'originSale')"
-                      >
-                        <a-select-option
-                          :value="item.value"
-                          v-for="item in priceType"
-                          :key="item.value"
-                          >{{ item.label }}</a-select-option
-                        >
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="8">
-                    <a-form-item>
-                      <template #label>
-                        <label class="flex-center">
-                          调整方式
-                          <a-tooltip
-                            title="以固定值调整就是比定价基准便宜/贵多少金额，
-以百分比调整就是比定价基准便宜/贵百分之多少"
-                          >
-                            <QuestionCircleOutlined class="info-icon" />
-                          </a-tooltip>
-                        </label>
-                      </template>
-                      <a-select
-                        placeholder="请选择"
-                        v-model:value="formData.rejustType"
-                        allowClear
-                        :get-popup-container="(triggerNode) => triggerNode.parentNode"
-                        @change="formData.rejustValue = undefined"
-                        :disabled="!formData.basePriceType"
-                      >
-                        <a-select-option
-                          :value="item.value"
-                          v-for="item in regulatingType"
-                          :key="item.value"
-                          >{{ item.label }}</a-select-option
-                        >
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="8">
-                    <a-form-item required>
-                      <template #label>
-                        <label class="flex-center">
-                          调整值
-                          <a-tooltip
-                            title="根据调整值决定比定价基准便宜（用负数-号）/贵（用正数+号）多少（卢布₽ ），
-如果出现调整后的价格小于等于0，将按照商品售价或最低跟卖价进行定价"
-                          >
-                            <QuestionCircleOutlined class="info-icon" />
-                          </a-tooltip>
-                        </label>
-                      </template>
-                      <a-input-number
-                        v-model:value="formData.rejustValue"
-                        placeholder="请输入数值"
-                        :disabled="!formData.rejustType"
-                        v-if="formData.rejustType === 'fixed'"
-                      />
-                      <a-input-number
-                        v-model:value="formData.rejustValue"
-                        placeholder="请输入数值"
-                        :disabled="!formData.rejustType"
-                        addon-after="%"
-                        v-else
-                      />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-                <a-row :gutter="[16, 16]">
-                  <a-col :span="8">
-                    <a-form-item label="国际物流" name="internalExpress">
-                      <a-select
-                        placeholder="请选择物流"
-                        v-model:value="formData.internalExpress"
-                        allowClear
-                        :get-popup-container="(triggerNode) => triggerNode.parentNode"
-                      >
-                        <a-select-option
-                          :value="item.value"
-                          v-for="item in logisticsSimpleList"
-                          :key="item.value"
-                        >
-                          {{ item.label }}
-                        </a-select-option>
-                      </a-select>
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="8">
-                    <a-form-item label="国内运费" name="rubExpressPrice">
-                      <a-input-number
-                        placeholder="请输入国内运费+代贴单"
-                        :min="0"
-                        v-model:value="formData.rubExpressPrice"
-                        style="width: 100%"
-                        addon-after="￥"
-                      />
-                    </a-form-item>
-                  </a-col>
-                  <a-col :span="8">
-                    <a-form-item label="其他（提现、货损等）" name="elsePercent">
-                      <a-input-number
-                        placeholder="请输入其他费用"
-                        v-model:value="formData.elsePercent"
-                        :min="0"
-                        :max="100"
-                        style="width: 100%"
-                        addon-after="%"
-                      />
-                    </a-form-item>
-                  </a-col>
-                </a-row>
-              </div>
-            </div>
-          </section>
-          <section>
-            <h3 class="section-title">1688货源</h3>
-            <div class="form-section">
-              <a-row :gutter="[16, 16]">
-                <a-col :span="12">
-                  <a-form-item required name="sourceType">
-                    <template #label>
-                      <label class="flex-center">
-                        1688货源
-                        <a-tooltip
-                          title="1688以图找货源时的规则，如价格最低：则会将价格最低的商品价格作为货源成本价，进行定价"
-                        >
-                          <QuestionCircleOutlined class="info-icon" />
-                        </a-tooltip>
-                      </label>
-                    </template>
-                    <a-radio-group v-model:value="formData.sourceType" style="width: 100%">
-                      <a-radio value="0">综合</a-radio>
-                      <a-radio value="1">价格最低</a-radio>
-                      <a-radio value="2">销量最高</a-radio>
-                    </a-radio-group>
-                  </a-form-item>
-                </a-col>
-              </a-row>
-            </div>
-          </section>
+          <PricingSourceFields v-model="formData" :logistics-simple-list="logisticsSimpleList" />
           <!-- 选品条件 -->
           <section>
             <h3 class="section-title">选品条件</h3>

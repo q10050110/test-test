@@ -96,7 +96,6 @@ export class WbParseService extends ParseService {
   constructor(
     private readonly source: WbPageSource,
     logger: Pick<Console, 'error'>,
-    private readonly sourceServices: readonly string[] = [],
   ) {
     super(source, logger)
   }
@@ -158,21 +157,7 @@ export class WbParseService extends ParseService {
     return this.discovered.size
   }
   override async '1688Parse'(html: any) {
-    const $ = cheerio.load(html)
-    const services: Record<string, RegExp> = {
-      dropshipping: /(?:一件|1件)代发/,
-      freeShippingDropshipping: /(?:一件|1件)代发包邮/,
-      freeShipping: /包邮/,
-      freeReturn: /退货包运费/,
-    }
-    $('.offerListLayoutWrapper--qlAH8LJK')
-      .children('div')
-      .each((_index, element) => {
-        const text = $(element).text().replace(/\s/g, '')
-        if (!this.sourceServices.every((service) => services[service]?.test(text)))
-          $(element).remove()
-      })
-    const result = await super['1688Parse']($.html())
+    const result = await super['1688Parse'](html)
     if (
       !/^https:\/\/detail\.1688\.com\/offer\/\d+\.html$/.test(result.link1688 ?? '') ||
       !(Number(result.sourcePrice) > 0)

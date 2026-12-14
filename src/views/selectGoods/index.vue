@@ -40,7 +40,8 @@ import {
 const { check } = useVipCheck()
 const appStore = useAppStore()
 const isWb = computed(() => appStore.platform === 'WB')
-const checkPlatform = (callback: () => void | Promise<void>) => isWb.value ? callback() : check(callback)
+const checkPlatform = (callback: () => void | Promise<void>) =>
+  isWb.value ? callback() : check(callback)
 // 表单参数
 const initParams = ref({
   pageNo: 1,
@@ -114,7 +115,7 @@ const getTaskList = async (reset?: boolean, resetPage?: boolean, isThrottle: boo
   )
   if (requestedPlatform !== appStore.platform) return
   if (code == 200) {
-    tableData.value = data.list.filter(item => (item.platform ?? 'OZON') === requestedPlatform)
+    tableData.value = data.list.filter((item) => (item.platform ?? 'OZON') === requestedPlatform)
     total.value = tableData.value.length === data.list.length ? data.total : tableData.value.length
     loading.value = false
     return
@@ -123,19 +124,22 @@ const getTaskList = async (reset?: boolean, resetPage?: boolean, isThrottle: boo
   loading.value = false
 }
 getTaskList()
-watch(() => appStore.platform, () => {
-  selectData.value = []
-  tableData.value = []
-  total.value = 0
-  getTaskList(true)
-  shopList.value = []
-  configList.value = []
-  getShopList()
-  getConfigList()
-  getLogisticsSimpleList()
-  if (!isWb.value && !categoryList.value.length) getCategoryList()
-  nextTick(getRunningTask)
-})
+watch(
+  () => appStore.platform,
+  () => {
+    selectData.value = []
+    tableData.value = []
+    total.value = 0
+    getTaskList(true)
+    shopList.value = []
+    configList.value = []
+    getShopList()
+    getConfigList()
+    getLogisticsSimpleList()
+    if (!isWb.value && !categoryList.value.length) getCategoryList()
+    nextTick(getRunningTask)
+  },
+)
 
 const pageChange = (page: number, pageSize: number) => {
   params.value.pageNo = page
@@ -295,7 +299,9 @@ const getLogisticsSimpleList = async () => {
   const version = ++logisticsRequest
   logisticsSimpleList.value = []
   try {
-    const { data, code, message } = await window.electronAPI.invoke<any>('get-logistics-list', { platform: appStore.platform })
+    const { data, code, message } = await window.electronAPI.invoke<any>('get-logistics-list', {
+      platform: appStore.platform,
+    })
     if (version !== logisticsRequest) return
     if (code !== 400) return feedback.error(message || '获取物流失败')
     logisticsSimpleList.value = data
@@ -319,7 +325,9 @@ const getShopList = async () => {
   const platform = appStore.platform
   shopList.value = []
   try {
-    const { data, code, message } = await window.electronAPI.invoke<any>('get-shop-list', { platform })
+    const { data, code, message } = await window.electronAPI.invoke<any>('get-shop-list', {
+      platform,
+    })
     if (version !== shopRequest || platform !== appStore.platform) return
     if (code !== 400) return feedback.error(message || '获取店铺失败')
     shopList.value = data
@@ -338,7 +346,9 @@ const getConfigList = async () => {
   const platform = appStore.platform
   configList.value = []
   try {
-    const { data, code, message } = await window.electronAPI.invoke<any>('get-config-list', { platform })
+    const { data, code, message } = await window.electronAPI.invoke<any>('get-config-list', {
+      platform,
+    })
     if (version !== configRequest || platform !== appStore.platform) return
     if (code !== 400) return feedback.error(message || '获取上架配置失败')
     configList.value = data.data
@@ -412,7 +422,8 @@ const bgColor = (value?: string) => {
   return value ? (value === 'success' ? '#6bb64b' : '#ff7875') : '#1a7aff'
 }
 
-const goErp = (url: string) => window.electronAPI.sendMessage('go-erp', { path: url, platform: appStore.platform })
+const goErp = (url: string) =>
+  window.electronAPI.sendMessage('go-erp', { path: url, platform: appStore.platform })
 
 // 改变采集任务并发数量
 const changeTaskQueueCount = () => {
@@ -668,7 +679,13 @@ onUnmounted(() => {
     </div>
     <a-row class="tabs">
       <a-col :span="24">
-        <c-log-tab :key="appStore.platform" :platform="appStore.platform" ref="tabsRef" event-name="task-status-update" name="taskName" />
+        <c-log-tab
+          :key="appStore.platform"
+          :platform="appStore.platform"
+          ref="tabsRef"
+          event-name="task-status-update"
+          name="taskName"
+        />
       </a-col>
     </a-row>
   </div>

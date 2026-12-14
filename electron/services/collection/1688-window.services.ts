@@ -4,12 +4,14 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import type { ParseService } from './parse.services.js'
 import { TaskCancelledError, TaskScope, abortableDelay } from '../common/task-scope.services.js'
+import { applySourceServices } from './source-services.services.js'
 const directory = path.dirname(fileURLToPath(import.meta.url))
 
 interface SourceSearchContext {
   taskId?: string
   goodsId?: string
   onStage?: (stage: string) => void
+  sourceServices?: readonly string[]
 }
 interface SourceSearchOptions {
   entryTimeoutMs?: number
@@ -19,11 +21,12 @@ interface SourceSearchOptions {
   readTimeoutMs?: number
   pollMs?: number
   sortDelayMs?: number
+  serviceTimeoutMs?: number
 }
 
 export class WindowService {
   private readonly windows = new Map<string, () => void>()
-  constructor(private readonly parseService: ParseService, private readonly options: SourceSearchOptions = {}) {}
+  constructor(private readonly parseService: ParseService, private readonly options: SourceSearchOptions = {}) { }
 
   async createWindow(sourceType: string, cover: string, signal?: AbortSignal, context?: SourceSearchContext): Promise<any> {
     const scope = new TaskScope(signal)
@@ -42,7 +45,7 @@ export class WindowService {
       const win = new BrowserWindow({
         width: 1200,
         height: 800,
-        show: false,
+        show: true,
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,
@@ -97,13 +100,23 @@ export class WindowService {
         void (async () => {
           // URL/IPC 只是提示；直接检测结果卡片，丢失 preload 通知也可继续。
           await this.waitForResults(win, signal)
+          if (context?.sourceServices) {
+            setStage('筛选货源服务', this.options.serviceTimeoutMs ?? 30_000)
+            const state = await applySourceServices(
+              script => wc.executeJavaScript(script), context.sourceServices, signal,
+              { timeoutMs: this.options.serviceTimeoutMs, pollMs: this.options.pollMs, settleMs: this.options.sortDelayMs,
+                onStage: label => { try { context.onStage?.(`筛选${label}`) } catch {} } },
+            )
+            if (state.empty) throw new Error('1688筛选后没有可用货源')
+            await this.waitForResults(win, signal)
+          }
           setStage('排序并读取结果', this.options.readTimeoutMs ?? 15_000)
           if (sourceType !== '0') {
             const sortText = sourceType === '1' ? '价格' : '销量'
             await win.webContents.executeJavaScript(
               '(function () { const text = ' +
-                JSON.stringify(sortText) +
-                '; for (const el of document.querySelectorAll(".sortItem--X1Plgn6V")) { if (el.textContent === text) { el.click(); break; } } })()',
+              JSON.stringify(sortText) +
+              '; for (const el of document.querySelectorAll(".sortItem--X1Plgn6V")) { if (el.textContent === text) { el.click(); break; } } })()',
             )
             await abortableDelay(this.options.sortDelayMs ?? 2000, signal)
             await this.waitForResults(win, signal)

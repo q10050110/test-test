@@ -13,7 +13,8 @@ import { autoUpGoods } from './interface.services.js'
 import { operationStore } from '../../store/index.js'
 import { join } from 'path'
 import { taskPlatform, isWbListUrl, type CollectionPlatform } from './platform.js'
-import { wbPricingPayload } from '../wb/task-settings.js'
+import { pricingPayload } from './pricing-settings.js'
+import { sourceServicePayload } from './source-settings.js'
 const excelDir = join(SysTemUtils.getAppInfo().userDataPath, 'excel')
 export class TaskManager {
   private static instance: TaskManager
@@ -66,11 +67,8 @@ export class TaskManager {
    * 添加任务（仅创建任务，不立即执行）
    */
   addTask(taskData: Task): Promise<string> {
-    taskData = { ...taskData, platform: taskPlatform(taskData) }
-    if (taskData.platform === 'WB') {
-      const { targetProfitPercent, targetProfitPercentMax, ...fields } = taskData
-      taskData = { ...fields, ...wbPricingPayload(taskData) } as Task
-    }
+    const { upMode, rejustType, rejustValue, targetProfitPercent, targetProfitPercentMax, ...fields } = taskData
+    taskData = { ...sourceServicePayload(fields), platform: taskPlatform(taskData), ...pricingPayload(taskData) } as Task
     if (taskPlatform(taskData) === 'WB' && !isWbListUrl(taskData.targetUrl))
       return Promise.reject(new Error('网址必须以 https://www.wildberries.ru/ 开头'))
     return new Promise(async (resolve, reject) => {

@@ -172,14 +172,41 @@ test('legacy OZON creation and both platform list queries always include platfor
   try {
     await manager.addTask({ taskName: 'OZON', basePriceType: 'originSale', targetProfitPercent: 15 })
     assert.equal(calls[0].data.platform, 'OZON')
-    assert.equal(calls[0].data.basePriceType, 'originSale')
-    assert.equal(calls[0].data.targetProfitPercent, 15)
+    assert.equal(calls[0].data.basePriceType, 'profitRange')
+    assert.equal(calls[0].data.profitMin, 15)
+    assert.equal('targetProfitPercent' in calls[0].data, false)
     for (const platform of ['WB', 'OZON', undefined]) {
       await manager.getAllTasks({ pageNo: 2, pageSize: 10, platform })
       const call = calls.at(-1)
       assert.equal(call.data.platform, platform ?? 'OZON')
       assert.equal(call.data.pageNo, 2)
       assert.equal(call.data.pageSize, 10)
+    }
+  } finally { await manager.stopAllTasks() }
+})
+
+test('OZON pricing create/edit clears old version fields and persists source-service selection', async () => {
+  const { manager } = setup()
+  const calls: any[] = []
+  request = async config => { calls.push(config); return { data: { taskId: 'ozon-pricing' } } }
+  try {
+    const task = { taskName: 'OZON', upMode: 2, basePriceType: 'originSale', rejustType: 'fixed', rejustValue: -10,
+      pricingMode: 'filter', profitMin: 0, profitMax: 30, sourceType: '1', sourceServices: ['dropshipping', 'freeReturn'] }
+    await manager.addTask(task)
+    assert.equal(calls[0].data.platform, 'OZON')
+    assert.equal(calls[0].data.basePriceType, 'profitRange')
+    assert.equal(calls[0].data.profitMin, 0)
+    assert.equal(calls[0].data.profitMax, 30)
+    assert.equal(calls[0].data.myProfitPercent, null)
+    assert.deepEqual(calls[0].data.sourceService, task.sourceServices)
+    assert.equal('sourceServices' in calls[0].data, false)
+    await manager.addTask({ ...task, _id: 'ozon-pricing', pricingMode: 'preset', myProfitPercent: 0 })
+    assert.equal(calls[1].data.basePriceType, null)
+    assert.equal(calls[1].data.profitMin, null)
+    assert.equal(calls[1].data.profitMax, null)
+    assert.equal(calls[1].data.myProfitPercent, 0)
+    for (const call of calls) {
+      for (const key of ['upMode', 'rejustType', 'rejustValue']) assert.equal(key in call.data, false)
     }
   } finally { await manager.stopAllTasks() }
 })
@@ -198,6 +225,25 @@ test('manager starts four tasks together and queues the fifth until a slot is re
     assert.equal(tasks[4]!.started, 1)
     assert.equal(manager.activeTasks.size, 4)
   } finally { await manager.stopAllTasks() }
+})
+
+test('both platforms submit sourceService as an array on create and explicitly clear it on edit', async () => {
+  for (const platform of ['OZON', 'WB']) {
+    const { manager } = setup()
+    const calls: any[] = []
+    request = async config => { calls.push(config); return { data: { taskId: 'source-task' } } }
+    try {
+      const task = { platform, taskName: 'source', targetUrl: 'https://www.wildberries.ru/',
+        sourceService: 'dropshipping,freeReturn', sourceServices: ['freeShipping'] }
+      await manager.addTask(task)
+      assert.deepEqual(calls[0].data.sourceService, ['dropshipping', 'freeReturn'])
+      assert.equal('sourceServices' in calls[0].data, false)
+      await manager.addTask({ ...task, _id: 'source-task', sourceService: [] })
+      assert.deepEqual(calls[1].data.sourceService, [])
+      assert.equal('sourceServices' in calls[1].data, false)
+      assert.deepEqual(manager.getTask('source-task').sourceService, [])
+    } finally { await manager.stopAllTasks() }
+  }
 })
 
 test('raising the task count to eight starts the other four while the first four remain unfinished', async () => {

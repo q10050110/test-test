@@ -1,6 +1,7 @@
 import type { Params, Response } from '@/types/index'
 import request from '@/utils/request'
 import type { TaskList, Task, LogisticsSimpleList } from '@/types/selectGoods'
+import { sourceServicePayload } from '../../electron/services/collection/source-settings'
 export const getTaskListAPI = (data: Params & { platform?: 'OZON' | 'WB' }) =>
   request<Response<TaskList>, Response<TaskList>>({
     url: '/auto/autoTask/getTaskList',
@@ -19,14 +20,14 @@ export const createTaskAPI = (data: Task) =>
   request<Response<null>, Response<null>>({
     url: '/auto/autoTask/createTask',
     method: 'post',
-    data: { ...data, platform: data.platform ?? 'OZON' },
+    data: { ...sourceServicePayload(data), platform: data.platform ?? 'OZON' },
   })
 
 export const editTaskAPI = (data: Task) =>
   request<Response<null>, Response<null>>({
     url: '/auto/autoTask/editTask',
     method: 'post',
-    data,
+    data: sourceServicePayload(data),
   })
 
 export const deleteTaskAPI = (data: string[]) =>

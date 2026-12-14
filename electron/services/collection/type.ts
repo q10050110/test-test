@@ -22,6 +22,7 @@ export interface Task {
   profitMin?: number
   profitMax?: number
   sourceServices?: string[]
+  sourceService?: string[] | string | null
   _id: string
   taskStatus: TaskStatus
   phase?: CollectionPhase

@@ -52,14 +52,14 @@ WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Co
 | `platform` | 固定 `WB` |
 | `targetUrl` | 只检查是否以 `https://www.wildberries.ru/` 开头，不额外限制路径、页面类型或商品详情页 |
 | `targetCount` | 空或 0 表示不限，正整数表示实际新增保存的 SPU 目标数 |
-| `isUseCategorySelect`, `aiSelectType`, `expendType`, `upMode` | 分别固定为 `1`, `1`, `false`, `1`；不走 OZON 热销分类、AI 与跟卖扩展流程 |
+| `isUseCategorySelect`, `aiSelectType`, `expendType` | 分别固定为 `1`, `1`, `false`；不走 OZON 热销分类、AI 与跟卖扩展流程 |
 | `basePriceType` | 利润率区间固定传 `profitRange`；切换预设利润率时清空为 `null` |
 | `profitMin`, `profitMax` | 利润率区间下限、上限，单位 %；允许单边条件和 0，未设限提交 `null` |
 | `pricingMode` | 客户端模式标识 `filter` / `preset`；服务端只返回 `basePriceType: 'profitRange'` 也能正确回填区间模式 |
 | `myProfitPercent` | `preset` 模式预设利润率，单位 %；与其他费用之和需小于 100 |
 | `internalExpress`, `rubExpressPrice`, `elsePercent` | WB 物流的 `_id`、国内运费（人民币）、其他费用比例（%） |
 | `sourceType` | 字符串 `0` 综合、`1` 价格最低、`2` 销量最高 |
-| `sourceServices` | 多选字符串数组：`dropshipping` 一件代发、`freeShippingDropshipping` 1件代发包邮、`freeShipping` 包邮、`freeReturn` 退货包运费；客户端在已加载的非广告图搜候选中要求同时满足所选标签，没有匹配时该商品失败 |
+| `sourceService` | 多选字符串数组：`dropshipping` 一件代发、`freeShippingDropshipping` 1件代发包邮、`freeShipping` 包邮、`freeReturn` 退货包运费；实际点击 1688 搜索页对应筛选条件，等待页面结果更新后读取商品 |
 | `salePriceMin/Max` | 价格范围，卢布 |
 | `brandType` | `0` 有品牌、`1` 无品牌、`2` 不限 |
 | `ratingMin/Max`, `numberOfCommentsMin/Max` | 评分 0～5、评论数量 |
@@ -71,18 +71,21 @@ WB 按原型显示内测免费，客户端不执行 OZON 会员与日选品额�
 
 编辑时切换定价模式或上架方式，客户端会将不再生效的利润率、店铺、仓库、库存或配置 ID 显式提交为 `null`，服务端必须清空对应旧值，不能忽略这些字段而保留过期配置。
 
-旧 WB 任务的 `targetProfitPercent/targetProfitPercentMax` 仍可读取，重新保存时转为 `profitMin/profitMax`，不再提交这两个旧字段。OZON 保留现有利润率字段及定价逻辑。
+OZON 与 WB 共用商品定价和 1688 货源表单：筛选利润率使用 `basePriceType:'profitRange'/profitMin/profitMax`，预设利润率使用 `myProfitPercent`；两种模式互切时清空无效字段。旧任务的 `targetProfitPercent/targetProfitPercentMax` 可回填为新字段，预设利润率 0 正常保留。创建和编辑均不再提交 `upMode/rejustType/rejustValue`，页面移除新旧版本、定价基准及调整值控件。
+
+两平台统一将 `sourceService` 传给 1688 图搜窗口。在用户提供的 DOM 中，通过 `[class*="bottomFilterOption"]` 容器的 `textContent` 精确匹配服务名称，点击整项控件；识别已有勾选状态，已选项不重复切换，同时清除四项中任务未勾选的遗留条件。逐项确认状态和结果就绪后，再执行所选综合/价格/销量排序，最后读取首个非广告商品。商品卡片不需要展示服务文字，不再根据卡片中的服务字样过滤。找不到勾选控件、点击未生效、条件互相取消或筛选结果为空时明确失败；取消任务时回收窗口、计时器和监听器。OZON 详情处理完成后也校验实际利润率区间；设有限制而缺少有效利润率时不保存。
 
 WB 国际物流使用 `POST /api/other/pricer/getWbLogistics`，解析服务端 `{code:0,data:[{_id,name,...}],message}`，下拉显示 `name`、值为 `_id`。OZON 继续使用 `/api/auto/other/getLogisticsSimple`。切换平台立即清空物流选项并重新加载，过期响应不能覆盖当前平台选项；主进程沿用既有物流 IPC 的 `code:400` 成功约定。
 
+创建/编辑请求只使用单数字段 `sourceService`，统一提交数组，例如 `{"sourceService":["dropshipping","freeReturn"]}`。未勾选传 `[]` 以清空旧条件。列表/详情回填兼容数组、单个字符串、逗号分隔字符串和 JSON 数组字符串；历史 `sourceServices` 只读兼容，重新保存时转为 `sourceService`，不再提交旧字段。新字段存在时优先使用，空数组、null 或空字符串不会回退到历史勾选项。
+
 ## 筛选与保存
 
-现有 `POST /api/auto/filterGoods/goodsFilter` 请求：
+两平台详情处理统一调用 `POST /api/auto/filterGoods/goodsFilter2`，不再按 `upMode` 分支，请求示例：
 
 ```json
 {
   "taskId": "wb-task-id",
-  "platform": "WB",
   "reqDatas": [{
     "id": "12345678",
     "spuId": "90001",
@@ -102,7 +105,7 @@ WB 国际物流使用 `POST /api/other/pricer/getWbLogistics`，解析服务端 
 }
 ```
 
-服务端必须根据任务平台分派 WB 的商品详情、佣金、物流与定价逻辑，不能将 WB 商品 ID 送到 OZON。任务持久化字段是定价与条件的依据。返回格式沿用 `{code:0,data:[商品],message:''}`；被过滤返回空数组，真实错误返回非零 code。
+服务端根据 `taskId` 对应的任务平台分派 WB 的商品详情、佣金、物流与定价逻辑，不能将 WB 商品 ID 送到 OZON。详情请求只提交 `taskId/reqDatas`，任务持久化字段是定价与条件的依据。返回格式沿用 `{code:0,data:[商品],message:''}`；被过滤返回空数组，真实错误返回非零 code。
 
 客户端已从 WB 取得 SPU/SKU 明细和包装信息。返回商品须保留 `id/spuId/formData`（此处为未压缩的原始 SPU 对象），补齐 `myActualProfitPercent`（%）和 `resMoney`（沿用现有人民币售价换算输入）。中文名保存在 `nameZh`。客户端校验包装及利润率范围；有条件而缺少对应数值时不保存。未设置的字段不参与筛选。
 

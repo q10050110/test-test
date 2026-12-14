@@ -473,6 +473,52 @@ test('image search reads ready cards even when the preload result notification n
   source.destroy()
 })
 
+test('image search clicks page service conditions before sorting and parsing results', async () => {
+  const order: string[] = [], stages: string[] = []
+  let selected = false
+  const source = new WindowService({ '1688Parse': async () => { order.push('parse'); assert.equal(selected, true); return { sourcePrice: 10 } } } as any,
+    { resultTimeoutMs: 500, serviceTimeoutMs: 500, sortDelayMs: 0, pollMs: 1 })
+  ;(source as any).startSearch = async () => {}
+  const running = source.createWindow('1', 'cover', undefined, { sourceServices: ['freeReturn'], onStage: stage => stages.push(stage) })
+  await new Promise(setImmediate)
+  const win = FakeWindow.instances.at(-1)!
+  ;(win.contents as any).executeJavaScript = async (script: string) => {
+    if (script.includes('const labels')) {
+      if (script.includes('"key":"freeReturn"')) { selected = true; order.push('service') }
+      return { controls: Object.fromEntries(['dropshipping', 'freeShippingDropshipping', 'freeShipping', 'freeReturn'].map(key => [key, { found: true, selected: key === 'freeReturn' && selected }])), ready: true, busy: false, empty: false }
+    }
+    if (script.includes('const layout')) return true
+    if (script.includes('sortItem--')) { order.push('sort'); return undefined }
+    return '<html>filtered offers</html>'
+  }
+  win.contents.emit('dom-ready')
+  assert.deepEqual(await running, { sourcePrice: 10 })
+  assert.deepEqual(order, ['service', 'sort', 'parse'])
+  assert.ok(stages.includes('筛选货源服务'))
+  assert.equal(win.destroyed, true)
+  source.destroy()
+})
+
+test('missing required service controls fail and release the image-search window without parsing offers', async () => {
+  let parsed = false
+  const source = new WindowService({ '1688Parse': async () => { parsed = true } } as any,
+    { resultTimeoutMs: 500, serviceTimeoutMs: 30, sortDelayMs: 0, pollMs: 1 })
+  ;(source as any).startSearch = async () => {}
+  const running = source.createWindow('0', 'cover', undefined, { sourceServices: ['freeReturn'] })
+  const rejected = assert.rejects(running, /筛选.*超时/)
+  await new Promise(setImmediate)
+  const win = FakeWindow.instances.at(-1)!
+  ;(win.contents as any).executeJavaScript = async (script: string) => script.includes('const labels')
+    ? { controls: {}, ready: true, busy: false, empty: false } : true
+  win.contents.emit('dom-ready')
+  await rejected
+  assert.equal(parsed, false)
+  assert.equal(win.destroyed, true)
+  const id = win.options.webPreferences.additionalArguments[0].slice('--winId='.length)
+  assert.equal(ipc.listenerCount('result-page-' + id), 0)
+  source.destroy()
+})
+
 test('entry, image and upload stage stalls release their windows without waiting for the whole item deadline', { timeout: 2000 }, async () => {
   for (const stage of ['entry', 'image', 'upload']) {
     const source = new WindowService({} as any, { entryTimeoutMs: 30, imageTimeoutMs: 30, uploadTimeoutMs: 30 })

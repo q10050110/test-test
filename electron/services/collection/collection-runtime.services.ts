@@ -17,7 +17,7 @@ export const collectionDependencies: CollectionDependencies = {
   createServices(onClosed, tableName, onVerification, task) {
     const platform = taskPlatform(task ?? {})
     const main = platform === 'WB' ? new WbWindowService(onClosed, onVerification) : new MainWindowService(onClosed, onVerification)
-    const parse = platform === 'WB' ? new WbParseService(main, log, task?.sourceServices) : new ParseService(main, log)
+    const parse = platform === 'WB' ? new WbParseService(main, log) : new ParseService(main, log)
     return {
       main,
       parse,

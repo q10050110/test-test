@@ -92,22 +92,19 @@ export class DataProcessService {
   /**
    * 获取详细数据
    */
-  async getDetailData(params: { taskId: string; reqDatas: any[]; upMode?: 1 | 2; platform?: 'WB' }, signal?: AbortSignal) {
+  async getDetailData(params: { taskId: string; reqDatas: any[] }, signal?: AbortSignal) {
     signal?.throwIfAborted()
     try {
-      const { taskId, reqDatas, upMode } = params
+      const { taskId, reqDatas } = params
       const res = await request({
-        url:
-          upMode != 2 ? '/api/auto/filterGoods/goodsFilter' : '/api/auto/filterGoods/goodsFilter2',
+        url: '/api/auto/filterGoods/goodsFilter2',
         method: 'post',
         signal,
         data: {
           taskId,
-          reqDatas,
-          ...(this.platform === 'WB' ? { platform: 'WB' } : {}),
+          reqDatas
         },
       })
-
       signal?.throwIfAborted()
       let item = res.data?.[0]
       if (!item) return []

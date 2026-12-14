@@ -155,21 +155,10 @@ test('WB packaging and profit filters wait for details and reject missing requir
   assert.equal(filterWbGoods([{ ...base, brand: 'Без бренда' }], task, false).length, 1)
 })
 
-test('WB source service selection skips unmatched offers and rejects an empty match', async () => {
-  const parse = new WbParseService({ getSellingData: async () => ({}) }, console, [
-    'dropshipping',
-    'freeReturn',
-  ])
-  const offer = (id: string, services: string) =>
-    `<div data-renderkey="offer_${id}"><div>${services}</div><div class="offer-price-row"><span class="textMain--OAg90RFT">12</span><span>.50</span></div><img class="mainImg--KwnHnbbk" src="cover"></div>`
-  const html = `<div class="offerListLayoutWrapper--qlAH8LJK">${offer('111', '包邮')}${offer('222', '一件代发 退货包运费')}</div>`
-  assert.equal((await parse['1688Parse'](html)).link1688, 'https://detail.1688.com/offer/222.html')
-  await assert.rejects(
-    parse['1688Parse'](
-      `<div class="offerListLayoutWrapper--qlAH8LJK">${offer('111', '包邮')}</div>`,
-    ),
-    /未找到符合/,
-  )
+test('WB reads page-filtered results without requiring service words on cards', async () => {
+  const parse = new WbParseService({ getSellingData: async () => ({}) }, console)
+  const html = '<div class="offerListLayoutWrapper--qlAH8LJK"><div data-renderkey="offer_111"><div class="offer-price-row"><span class="textMain--OAg90RFT">12</span><span>.50</span></div><img class="mainImg--KwnHnbbk" src="cover"></div></div>'
+  assert.equal((await parse['1688Parse'](html)).link1688, 'https://detail.1688.com/offer/111.html')
   parse.destroy()
 })
 

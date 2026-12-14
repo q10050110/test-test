@@ -15,6 +15,8 @@ import type { VerificationState } from '../ozon/request-window.services.js'
 import { BaseDataRequestError } from './collection-errors.services.js'
 import { taskPlatform, type CollectionPlatform } from './platform.js'
 import { filterWbGoods } from '../wb/filter.services.js'
+import { matchesProfitRange } from './pricing-settings.js'
+import { taskSourceServices } from './source-settings.js'
 
 const PROCESSING_HIGH_WATERMARK = 20
 
@@ -686,10 +688,12 @@ export class Collection {
       while (batch.ready.length || !batch.finished) {
         scope.check()
         if (!batch.ready.length) {
-          try { await scope.run(() => new Promise<void>(resolve => {
-            if (batch.ready.length || batch.finished) resolve()
-            else batch.wake = resolve
-          }), 0) }
+          try {
+            await scope.run(() => new Promise<void>(resolve => {
+              if (batch.ready.length || batch.finished) resolve()
+              else batch.wake = resolve
+            }), 0)
+          }
           finally { batch.wake = undefined }
           continue
         }
@@ -725,7 +729,7 @@ export class Collection {
       await scope.run(inner => job.kind === 'filter' ? this.runProductStage('基础数据筛选',
         () => this.processData(job.goods, inner), job.goods.map(goods => String(goods.id)))
         : this.processGoods(job.goods, job.source, inner), this.deps.timing?.operation ?? 30_000,
-      job.kind === 'filter' ? '筛选基础数据' : '商品筛选及翻译')
+        job.kind === 'filter' ? '筛选基础数据' : '商品筛选及翻译')
     } finally { scope.stop() }
   }
 
@@ -736,11 +740,13 @@ export class Collection {
       this.task.sourceType,
       goods.image ?? goods.cover,
       signal,
-      { taskId: this.task._id, goodsId: goods.id, onStage: stage => {
-        const context = this.productLogs.get(String(goods.id))
-        if (context) context.stage = `1688${stage}`
-        if (!signal.aborted) this.outputLog(`商品 ${goods.id}：1688${stage}`)
-      } },
+      {
+        taskId: this.task._id, goodsId: goods.id, sourceServices: taskSourceServices(this.task), onStage: stage => {
+          const context = this.productLogs.get(String(goods.id))
+          if (context) context.stage = `1688${stage}`
+          if (!signal.aborted) this.outputLog(`商品 ${goods.id}：1688${stage}`)
+        }
+      },
     ), goods.id)
     signal.throwIfAborted()
     if (this.targetReached) return
@@ -755,8 +761,6 @@ export class Collection {
     const detail = await this.runProductStage('商品筛选及翻译接口', () => this.runtime.data.getDetailData(
       {
         taskId: this.task._id,
-        upMode: this.task.upMode,
-        ...(taskPlatform(this.task) === 'WB' ? { platform: 'WB' as const } : {}),
         reqDatas: [
           {
             ...goods,
@@ -772,7 +776,8 @@ export class Collection {
       signal,
     ), goods.id)
     signal.throwIfAborted()
-    const accepted = taskPlatform(this.task) === 'WB' ? filterWbGoods(detail, this.task, true) : detail
+    const accepted = taskPlatform(this.task) === 'WB' ? filterWbGoods(detail, this.task, true)
+      : detail.filter(item => matchesProfitRange(item.myActualProfitPercent, this.task))
     if (!accepted.length) this.finishProcessing(goods.id, true, taskPlatform(this.task) === 'WB'
       ? { status: '成功', message: '商品未通过详情筛选，已跳过' }
       : { status: '失败', message: '服务端商品筛选无结果' })

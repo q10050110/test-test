@@ -281,7 +281,6 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
 const saveData = async (data: { taskId: string; datas: any[] }, signal?: AbortSignal) => {
   signal?.throwIfAborted()
   try {
-    console.log(data, '秋咪秋咪~~~')
     const res = await request<
       { code: number; data: { newCount: number }; message: string },
       { code: number; data: { newCount: number }; message: string }

@@ -215,7 +215,7 @@ RxJS 退订可以结束本地等待，但任意 Promise 不会因此自动停止
 
 核心类名为 `WindowService`。`createWindow(sourceType, cover, signal, context?)` 根据商品图片打开隐藏窗口，触发图片搜索，等待结果并解析货源价格、链接和图片。可选上下文携带 `taskId/goodsId/onStage`，让业务日志和页面进度显示具体商品与图搜阶段。
 
-每个窗口有独立 ID 和 `result-page-${id}` IPC 通道，并校验回包的 `sender`。根据 `sourceType` 执行相应排序，再通过 `ParseService['1688Parse']` 提取结果。页面侧配合逻辑在 [1688preload.ts](../../preloads/1688preload.ts)。
+每个窗口有独立 ID 和 `result-page-${id}` IPC 通道，并校验回包的 `sender`。任务的 `sourceService` 通过搜索上下文传入窗口：先按 `[class*="bottomFilterOption"]` 容器的文字匹配并点击对应服务，确认状态和结果更新，再根据 `sourceType` 执行排序，最后通过 `ParseService['1688Parse']` 提取首个非广告结果。不根据商品卡片的服务文字进行过滤。页面操作及取消/超时协调在 [source-services.services.ts](./source-services.services.ts)，页面侧通知在 [1688preload.ts](../../preloads/1688preload.ts)。
 
 IPC 通知是结果提示，不是唯一完成条件。上传搜索返回后会主动轮询结果卡片，只有已出现非广告商品和价格才继续读取；即使 preload 没发通知也可以完成。检测到卡片后不再固定等待 5 秒；选择排序后仍保留原来的 2 秒刷新等待，并再次检查卡片。点击搜索后立即返回主进程等待结果，不把旧页面 Promise 留到导航后才尝试返回。
 
@@ -251,7 +251,7 @@ IPC 通知是结果提示，不是唯一完成条件。上传搜索返回后会�
 - `getBaseData`：批量请求基础经营数据，合并到商品，并建立本次运行的数据缓存。
 - `aiFilterData`：按代码内的固定规则筛选；当前方法本身不调用大模型。
 - `filterData(data, task, type)`：根据任务配置筛选，`type` 可为 `base/detail/merge`，对应不同阶段可用的字段。
-- `getDetailData`：根据 `upMode` 调用不同的服务端详情/筛选接口，合并缓存数据并处理中文名称。
+- `getDetailData`：统一调用 `/api/auto/filterGoods/goodsFilter2`，请求只包含 `taskId/reqDatas`，合并缓存数据并处理中文名称；不再根据 `upMode` 选择接口。
 - `getChineseName`：请求翻译；普通失败可以回退原名称，取消需要继续向上抛出。
 - `destroy`：清空本次运行的数据缓存。
 

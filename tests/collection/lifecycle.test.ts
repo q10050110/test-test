@@ -138,7 +138,10 @@ test('WB uses the page pipeline even with legacy category/AI settings and forwar
   })
   deps.createServices = (_closed, _name, _verification, input) => { assert.equal(input, task); return services }
   services.data.aiFilterData = async () => { throw new Error('WB must not use OZON AI') }
-  services.data.getDetailData = async (params: any) => { assert.equal(params.platform, 'WB'); return params.reqDatas }
+  const search = services.source.createWindow
+  task.sourceServices = ['dropshipping', 'freeReturn']
+  services.source.createWindow = (...args: any[]) => { assert.deepEqual(args[3].sourceServices, task.sourceServices); return search(...args) }
+  services.data.getDetailData = async (params: any) => { assert.equal('upMode' in params, false); return params.reqDatas }
   const save = deps.save
   deps.save = (data, signal) => { assert.equal(data.platform, 'WB'); return save(data, signal) }
   const result = await collection.run()
@@ -149,6 +152,15 @@ test('WB uses the page pipeline even with legacy category/AI settings and forwar
   assertReleased(calls)
 })
 
+test('OZON profit-range selection checks actual profit after detail enrichment, preserving zero', async () => {
+  for (const [profit, expected] of [[0, 1], [10, 1], [11, 0], [undefined, 0]] as const) {
+    const f = fixture({ pricingMode: 'filter', profitMin: 0, profitMax: 10 })
+    f.services.data.getDetailData = async ({ reqDatas }: any) => reqDatas.map((goods: any) => ({ ...goods, myActualProfitPercent: profit }))
+    await f.collection.run()
+    assert.equal(f.saved.length, expected)
+  }
+})
+
 test('WB rejects packaging outside the configured range after detail enrichment', async () => {
   const { collection, services, saved } = fixture({ platform: 'WB', weightRangeMax: 1 })
   services.data.getDetailData = async (params: any) => params.reqDatas.map((item: any) => ({ ...item, weight: 2 }))
@@ -156,6 +168,21 @@ test('WB rejects packaging outside the configured range after detail enrichment'
   assert.equal(result.status, 'completed')
   assert.equal(saved.length, 0)
   assert.equal(result.progress.totalCount, 0)
+})
+
+test('both platforms restore sourceService strings from server tasks before clicking source page conditions', async () => {
+  for (const platform of ['OZON', 'WB'] as const) {
+    const f = fixture({ platform, sourceService: '["dropshipping","freeReturn"]', sourceServices: ['freeShipping'] })
+    let called = false
+    const search = f.services.source.createWindow
+    f.services.source.createWindow = (...args: any[]) => {
+      called = true
+      assert.deepEqual(args[3].sourceServices, ['dropshipping', 'freeReturn'])
+      return search(...args)
+    }
+    await f.collection.run()
+    assert.equal(called, true)
+  }
 })
 
 test('WB save target and upload result count one SPU even when backend reports multiple new SKUs', async () => {
