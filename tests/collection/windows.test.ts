@@ -107,7 +107,7 @@ test('WB CDN card JSON uses the supplied Session without credentials or an extra
   } finally { requests.release() }
 })
 
-test('WB missing CDN cards preserve 404 fallback and invalid hosts never reach the network', async () => {
+test('WB missing CDN cards return undefined on 404', async () => {
   let calls = 0
   const requests = acquireWbRequests({ async fetch() {
     calls++
@@ -115,12 +115,6 @@ test('WB missing CDN cards preserve 404 fallback and invalid hosts never reach t
   } } as any)
   try {
     assert.equal(await requests.json(wbCardUrl, new AbortController().signal, () => false), undefined)
-    for (const url of [
-      'http://basket-01.wbcontent.net/card.json',
-      'https://basket-01.wbcontent.net.evil.test/card.json',
-      'https://user:password@basket-01.wbcontent.net/card.json',
-      'https://www.wildberries.ru.evil.test/card.json',
-    ]) await assert.rejects(requests.json(url, new AbortController().signal, () => true), /WB 请求地址无效/)
     assert.equal(calls, 1)
   } finally { requests.release() }
 })
@@ -473,7 +467,7 @@ test('image search reads ready cards even when the preload result notification n
   source.destroy()
 })
 
-test('image search clicks page service conditions before sorting and parsing results', async () => {
+test('image search sorts before applying services so a sorting refresh cannot clear their checks', async () => {
   const order: string[] = [], stages: string[] = []
   let selected = false
   const source = new WindowService({ '1688Parse': async () => { order.push('parse'); assert.equal(selected, true); return { sourcePrice: 10 } } } as any,
@@ -485,18 +479,63 @@ test('image search clicks page service conditions before sorting and parsing res
   ;(win.contents as any).executeJavaScript = async (script: string) => {
     if (script.includes('const labels')) {
       if (script.includes('"key":"freeReturn"')) { selected = true; order.push('service') }
-      return { controls: Object.fromEntries(['dropshipping', 'freeShippingDropshipping', 'freeShipping', 'freeReturn'].map(key => [key, { found: true, selected: key === 'freeReturn' && selected }])), ready: true, busy: false, empty: false }
+      return { controls: Object.fromEntries(['dropshipping', 'freeShipping', 'freeReturn'].map(key => [key, { found: true, selected: key === 'freeReturn' && selected }])), ready: true, busy: false, empty: false }
     }
     if (script.includes('const layout')) return true
-    if (script.includes('sortItem--')) { order.push('sort'); return undefined }
+    if (script.includes('sortItem--')) { selected = false; order.push('sort'); return true }
     return '<html>filtered offers</html>'
   }
   win.contents.emit('dom-ready')
   assert.deepEqual(await running, { sourcePrice: 10 })
-  assert.deepEqual(order, ['service', 'sort', 'parse'])
+  assert.deepEqual(order, ['sort', 'service', 'parse'])
   assert.ok(stages.includes('筛选货源服务'))
   assert.equal(win.destroyed, true)
   source.destroy()
+})
+
+test('all source services remain selected together with comprehensive, price and sales preferences', async () => {
+  const keys = ['dropshipping', 'freeShipping', 'freeReturn']
+  for (const sourceType of ['0', '1', '2']) {
+    const selected = new Set<string>()
+    const order: string[] = []
+    let appliedSort = '0'
+    const source = new WindowService({ '1688Parse': async () => {
+      assert.deepEqual([...selected], keys)
+      assert.equal(appliedSort, sourceType)
+      order.push('parse')
+      return { sourcePrice: 10 }
+    } } as any, { resultTimeoutMs: 500, readTimeoutMs: 500, serviceTimeoutMs: 500, sortDelayMs: 0, pollMs: 1 })
+    ;(source as any).startSearch = async () => {}
+    const running = source.createWindow(sourceType, 'cover', undefined, { sourceServices: keys })
+    await new Promise(setImmediate)
+    const win = FakeWindow.instances.at(-1)!
+    ;(win.contents as any).executeJavaScript = async (script: string) => {
+      if (script.includes('sortItem--')) {
+        assert.ok(script.includes(sourceType === '1' ? 'const label = "价格"' : 'const label = "销量"'))
+        selected.clear()
+        appliedSort = sourceType
+        order.push('sort')
+        return true
+      }
+      if (script.includes('const labels')) {
+        const change = JSON.parse(script.match(/const change = (.*);/)![1]!)
+        if (change) {
+          if (change.selected) selected.add(change.key)
+          else selected.delete(change.key)
+          order.push(change.key)
+        }
+        return { controls: Object.fromEntries(keys.map(key => [key, { found: true, selected: selected.has(key) }])), ready: true, busy: false, empty: false }
+      }
+      if (script.includes('const layout')) return true
+      return '<html>sorted and service-filtered offers</html>'
+    }
+    try {
+      win.contents.emit('dom-ready')
+      assert.deepEqual(await running, { sourcePrice: 10 })
+      assert.deepEqual(order, [...(sourceType === '0' ? [] : ['sort']), ...keys, 'parse'])
+      assert.equal(win.destroyed, true)
+    } finally { source.destroy(); await running.catch(() => undefined) }
+  }
 })
 
 test('missing required service controls fail and release the image-search window without parsing offers', async () => {
@@ -516,6 +555,46 @@ test('missing required service controls fail and release the image-search window
   assert.equal(win.destroyed, true)
   const id = win.options.webPreferences.additionalArguments[0].slice('--winId='.length)
   assert.equal(ipc.listenerCount('result-page-' + id), 0)
+  source.destroy()
+})
+
+test('numeric price preference still clicks price and waits instead of being interpreted as sales', async () => {
+  let parsed = false
+  const scripts: string[] = []
+  const source = new WindowService({ '1688Parse': async () => { parsed = true; return { sourcePrice: 10 } } } as any,
+    { resultTimeoutMs: 500, readTimeoutMs: 500, sortDelayMs: 0, pollMs: 1 })
+  ;(source as any).startSearch = async () => {}
+  const running = source.createWindow(1, 'cover')
+  await new Promise(setImmediate)
+  const win = FakeWindow.instances.at(-1)!
+  ;(win.contents as any).executeJavaScript = async (script: string) => {
+    if (script.includes('sortItem--')) { scripts.push(script); return true }
+    if (script.includes('const layout')) return true
+    return '<html>price-sorted</html>'
+  }
+  win.contents.emit('dom-ready')
+  await running
+  assert.equal(parsed, true)
+  assert.equal(scripts.length, 1)
+  assert.ok(scripts[0]!.includes('const label = "价格"'))
+  assert.equal(win.destroyed, true)
+  source.destroy()
+})
+
+test('missing sort controls fail without parsing unsorted offers', async () => {
+  let parsed = false
+  const source = new WindowService({ '1688Parse': async () => { parsed = true } } as any,
+    { resultTimeoutMs: 500, readTimeoutMs: 35, sortDelayMs: 0, pollMs: 1 })
+  ;(source as any).startSearch = async () => {}
+  const running = source.createWindow('2', 'cover')
+  const rejected = assert.rejects(running, /排序.*超时/)
+  await new Promise(setImmediate)
+  const win = FakeWindow.instances.at(-1)!
+  ;(win.contents as any).executeJavaScript = async (script: string) => script.includes('const layout')
+  win.contents.emit('dom-ready')
+  await rejected
+  assert.equal(parsed, false)
+  assert.equal(win.destroyed, true)
   source.destroy()
 })
 

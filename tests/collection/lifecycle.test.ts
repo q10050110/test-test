@@ -19,6 +19,8 @@ import { ParseService } from '../../electron/services/collection/parse.services.
 import type { GoodsConsumer, GoodsBatchObserver } from '../../electron/services/common/ozon-parse.services.js'
 import { VerificationFailedError } from '../../electron/services/common/verification-coordinator.services.js'
 import { BaseDataRequestError } from '../../electron/services/collection/collection-errors.services.js'
+import { WbSpuLoader } from '../../electron/services/wb/data.services.js'
+import { WbParseService } from '../../electron/services/wb/parse.services.js'
 
 async function parsedGoods(goods: any[], signal: AbortSignal, onGoods?: GoodsConsumer, onBatch?: GoodsBatchObserver) {
   if (goods.length) onBatch?.(goods)
@@ -158,6 +160,23 @@ test('OZON profit-range selection checks actual profit after detail enrichment, 
     f.services.data.getDetailData = async ({ reqDatas }: any) => reqDatas.map((goods: any) => ({ ...goods, myActualProfitPercent: profit }))
     await f.collection.run()
     assert.equal(f.saved.length, expected)
+  }
+})
+
+test('detail requests receive the task pricing mode for both platforms, including legacy preset zero', async () => {
+  for (const platform of ['OZON', 'WB'] as const) {
+    for (const settings of [{ pricingMode: 'preset' as const }, { basePriceType: 'profitRange' as const }, { myProfitPercent: 0 }]) {
+      const f = fixture({ platform, ...settings })
+      const modes: string[] = []
+      f.services.data.getDetailData = async (params: any) => {
+        modes.push(params.pricingMode)
+        assert.equal('upMode' in params, false)
+        return params.reqDatas
+      }
+      await f.collection.run()
+      assert.deepEqual(modes, ['basePriceType' in settings ? 'filter' : 'preset'])
+      assert.equal(f.saved.length, 1)
+    }
   }
 })
 
@@ -322,6 +341,80 @@ test('category list request failures are logged and rethrow the original failure
   assert.ok(failure.elapsedMs >= 0)
   assert.equal(records.some(record => record.label === '分类商品列表响应:'), false)
   assertReleased(f.calls)
+})
+
+test('WB continues scrolling through repeated SPUs and reaches later products', async () => {
+  const f = fixture({ platform: 'WB', targetCount: 100 }, false)
+  let page = 0
+  f.services.main.scrollPage = async () => ++page <= 13
+  f.services.main.getHTML = async () => ({ domain: 'https://www.wildberries.ru',
+    html: `<article class="product-card"><a href="/catalog/${100 + Math.min(page, 13)}/detail.aspx"><img src="https://example.com/cover.webp"></a></article>`,
+  })
+  const loader = new WbSpuLoader({ json: async (url) => {
+    if (url.includes('/detail?')) {
+      const id = Number(new URL(url).searchParams.get('nm'))
+      return { products: [{ id, sizes: [{ name: 'M', price: { product: 10000 }, stocks: [{ qty: 1 }] }] }] }
+    }
+    const id = Number(url.match(/\/(\d+)\/info\//)![1])
+    return { nm_id: id, imt_id: id === 113 ? 901 : 900, colors: [id], options: [] }
+  } })
+  f.services.parse = new WbParseService({
+    getSellingData: async () => ({}),
+    loadWbSpus: (cards, active, onFailure) => loader.load(cards, active, onFailure),
+  }, console)
+  const result = await f.collection.run()
+  assert.deepEqual(f.saved.map(goods => goods.spuId).sort(), ['900', '901'])
+  assert.deepEqual(result.progress, { current: 0, total: 2, totalCount: 2 })
+  loader.destroy()
+})
+
+test('WB delayed products reset consecutive bottom detection and include the last batch', async () => {
+  const f = fixture({ platform: 'WB', targetCount: 100 }, false)
+  let scrolls = 0
+  const delivered = new Set<string>()
+  f.services.main.scrollPage = async () => { scrolls++; return false }
+  f.services.parse.ozonListParser = async (_html: unknown, _domain: string, signal: AbortSignal, onGoods: GoodsConsumer, onBatch: GoodsBatchObserver) => {
+    const id = scrolls >= 3 ? '2' : '1'
+    if (delivered.has(id)) return []
+    delivered.add(id)
+    return parsedGoods([{ id, spuId: id, cover: 'cover' }], signal, onGoods, onBatch)
+  }
+  f.services.parse.getDataCount = () => delivered.size
+  await f.collection.run()
+  assert.deepEqual(f.saved.map(goods => goods.id).sort(), ['1', '2'])
+  assert.equal(scrolls, 6)
+})
+
+test('WB card failure is logged per product while other products save and the task completes', async () => {
+  const f = fixture({ platform: 'WB', targetCount: 100 }, false)
+  const records: any[] = []
+  f.deps.log.info = (label: string, data: any) => records.push({ label, ...data })
+  const loader = new WbSpuLoader({ json: async (url) => {
+    if (url.includes('/detail?')) return { products: [{
+      id: 124, sizes: [{ name: 'M', price: { product: 10000 }, stocks: [{ qty: 1 }] }],
+    }] }
+    const id = url.match(/\/(\d+)\/info\//)![1]!
+    if (id === '123') throw new Error('WB 商品卡片请求失败；net::ERR_QUIC_PROTOCOL_ERROR')
+    return { nm_id: 124, imt_id: 900, imt_name: '正常商品', colors: ['124'], options: [] }
+  } })
+  f.services.main.getHTML = async () => ({
+    domain: 'https://www.wildberries.ru',
+    html: ['123', '124'].map(id => `<article class="product-card"><a href="/catalog/${id}/detail.aspx"><img src="https://example.com/${id}.webp"></a></article>`).join(''),
+  })
+  f.services.parse = new WbParseService({
+    getSellingData: async () => { throw new Error('WB 不使用 OZON 跟卖') },
+    loadWbSpus: (cards, active, onFailure) => loader.load(cards, active, onFailure),
+  }, console)
+  await f.collection.run()
+  assert.deepEqual(f.saved.map(goods => goods.id), ['124'])
+  assert.equal(f.task.taskStatus, 'completed')
+  const failures = records.filter(record => record.label === '商品采集进度:' && record.status === '失败')
+  assert.equal(failures.length, 1)
+  assert.equal(failures[0].goodsId, '123')
+  assert.equal(failures[0].stage, 'WB 商品详情')
+  assert.match(failures[0].message, /ERR_QUIC_PROTOCOL_ERROR/)
+  assert.equal(records.filter(record => record.label === '采集任务状态变更:').length, 1)
+  loader.destroy()
 })
 
 test('business logs contain exactly one terminal result per product and UI progress updates stay separate', async () => {

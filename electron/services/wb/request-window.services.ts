@@ -13,22 +13,6 @@ import { WB_REFRESH_SCRIPT } from './request-scripts.js'
 import { readWbPageState, waitForWbPage } from './page-readiness.services.js'
 import { configureWbBrowser } from './browser-profile.services.js'
 
-function requestTarget(url: string) {
-  const target = new URL(url)
-  if (
-    target.protocol !== 'https:' ||
-    target.username ||
-    target.password ||
-    target.port ||
-    !(
-      target.hostname === 'www.wildberries.ru' ||
-      /^basket-\d+\.wbcontent\.net$/.test(target.hostname)
-    )
-  )
-    throw new Error('WB 请求地址无效')
-  return target
-}
-
 class WbRequestWindow extends BrowserWindowService implements WbTransport {
   private readonly lifetime = new TaskScope()
   private opening?: Promise<void>
@@ -81,7 +65,7 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
   async prepare(signal: AbortSignal, url: string) {
     signal.throwIfAborted()
     // 公共 CDN 商品卡片不依赖 WB 首页或 SDK，会话准备仅用于站内接口。
-    if (requestTarget(url).hostname !== 'www.wildberries.ru') return
+    if (new URL(url).hostname !== 'www.wildberries.ru') return
     const scope = new TaskScope(signal)
     try {
       await scope.run(() => this.ready(), 0)
@@ -90,7 +74,7 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
     }
   }
   canRefresh(url: string) {
-    return requestTarget(url).hostname === 'www.wildberries.ru'
+    return new URL(url).hostname === 'www.wildberries.ru'
   }
   private async evaluate(body: string, signal: AbortSignal) {
     const scope = new TaskScope(AbortSignal.any([signal, this.lifetime.signal]))
@@ -126,7 +110,7 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
     }
   }
   async request(url: string, signal: AbortSignal): Promise<WbResponse> {
-    const target = requestTarget(url)
+    const target = new URL(url)
     const native = target.hostname === 'www.wildberries.ru'
     const active = AbortSignal.any([signal, this.lifetime.signal])
     active.throwIfAborted()

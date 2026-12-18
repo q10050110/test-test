@@ -1,7 +1,7 @@
 import { BrowserWindowService } from '../common/browser-window.services.js'
 import { executePageJavaScript } from '../common/page-readiness.services.js'
 import { isWbListUrl } from '../collection/platform.js'
-import { WbSpuLoader, type WbListCard } from './data.services.js'
+import { WbSpuLoader, type WbListCard, type WbGoodsFailureObserver } from './data.services.js'
 import { acquireWbRequests } from './request-window.services.js'
 import type { VerificationState } from '../ozon/request-window.services.js'
 import { readWbPageState, waitForWbPage } from './page-readiness.services.js'
@@ -21,7 +21,7 @@ export class WbWindowService extends BrowserWindowService {
   }
 
   async createCollectionWindow(url: string, signal?: AbortSignal) {
-    if (!isWbListUrl(url)) throw new Error('网址必须以 https://www.wildberries.ru/ 开头')
+    if (!isWbListUrl(url)) throw new Error('请输入 www.wildberries.ru 域名的 HTTPS 链接')
     const win = this.createBrowserWindow({ webPreferences: { partition: 'persist:wb-collection' } })
     try {
       const userAgent = configureWbBrowser(win.webContents, app.getName())
@@ -89,9 +89,9 @@ export class WbWindowService extends BrowserWindowService {
   async getSellingData(_url: string, _signal?: AbortSignal): Promise<any> {
     throw new Error('WB 不支持 OZON 跟卖接口')
   }
-  async loadWbSpus(cards: WbListCard[], signal: AbortSignal) {
+  async loadWbSpus(cards: WbListCard[], signal: AbortSignal, onFailure?: WbGoodsFailureObserver) {
     if (!this.loader) throw new Error('WB 采集窗口尚未就绪')
-    return this.loader.load(cards, signal)
+    return this.loader.load(cards, AbortSignal.any([signal, this.lifetime.signal]), onFailure)
   }
   override destroy() {
     this.lifetime.abort()

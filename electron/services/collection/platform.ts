@@ -5,5 +5,10 @@ export const taskPlatform = (task: { platform?: string }): CollectionPlatform =>
   task.platform === 'WB' ? 'WB' : 'OZON'
 
 export function isWbListUrl(value: string): boolean {
-  return value.startsWith('https://www.wildberries.ru/')
+  try {
+    const url = new URL(value.trim())
+    return url.protocol === 'https:' && url.hostname === 'www.wildberries.ru' && !url.username && !url.password
+  } catch {
+    return false
+  }
 }

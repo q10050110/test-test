@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import type { ParseService } from './parse.services.js'
 import { TaskCancelledError, TaskScope, abortableDelay } from '../common/task-scope.services.js'
 import { applySourceServices } from './source-services.services.js'
+import { applySourceSort, normalizeSourceType } from './source-sort.services.js'
 const directory = path.dirname(fileURLToPath(import.meta.url))
 
 interface SourceSearchContext {
@@ -28,10 +29,11 @@ export class WindowService {
   private readonly windows = new Map<string, () => void>()
   constructor(private readonly parseService: ParseService, private readonly options: SourceSearchOptions = {}) { }
 
-  async createWindow(sourceType: string, cover: string, signal?: AbortSignal, context?: SourceSearchContext): Promise<any> {
+  async createWindow(sourceType: string | number, cover: string, signal?: AbortSignal, context?: SourceSearchContext): Promise<any> {
+    const type = normalizeSourceType(sourceType)
     const scope = new TaskScope(signal)
     try {
-      return await scope.run((signal) => this.open(sourceType, cover, signal, context), 120_000, '1688 图搜')
+      return await scope.run((signal) => this.open(type, cover, signal, context), 120_000, '1688 图搜')
     } finally {
       scope.stop()
     }
@@ -100,6 +102,13 @@ export class WindowService {
         void (async () => {
           // URL/IPC 只是提示；直接检测结果卡片，丢失 preload 通知也可继续。
           await this.waitForResults(win, signal)
+          // 排序刷新可能重置服务条件；先排序，再勾选并确认服务，避免读取未筛选结果。
+          setStage('排序并读取结果', this.options.readTimeoutMs ?? 15_000)
+          await applySourceSort(script => wc.executeJavaScript(script), sourceType, signal, {
+            timeoutMs: this.options.readTimeoutMs, pollMs: this.options.pollMs,
+            settleMs: this.options.sortDelayMs,
+          })
+          if (sourceType !== '0') await this.waitForResults(win, signal)
           if (context?.sourceServices) {
             setStage('筛选货源服务', this.options.serviceTimeoutMs ?? 30_000)
             const state = await applySourceServices(
@@ -111,16 +120,6 @@ export class WindowService {
             await this.waitForResults(win, signal)
           }
           setStage('排序并读取结果', this.options.readTimeoutMs ?? 15_000)
-          if (sourceType !== '0') {
-            const sortText = sourceType === '1' ? '价格' : '销量'
-            await win.webContents.executeJavaScript(
-              '(function () { const text = ' +
-              JSON.stringify(sortText) +
-              '; for (const el of document.querySelectorAll(".sortItem--X1Plgn6V")) { if (el.textContent === text) { el.click(); break; } } })()',
-            )
-            await abortableDelay(this.options.sortDelayMs ?? 2000, signal)
-            await this.waitForResults(win, signal)
-          }
           signal.throwIfAborted()
           const html = await win.webContents.executeJavaScript('document.documentElement.outerHTML')
           const result = await this.parseService['1688Parse'](html)

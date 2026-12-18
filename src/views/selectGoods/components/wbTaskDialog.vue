@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FormInstance } from 'ant-design-vue'
-import { QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { QuestionCircleOutlined, EditOutlined } from '@ant-design/icons-vue'
 import type { Task, ShopList, ConfigList, LogisticsSimpleList } from '@/types/selectGoods'
 import { isWbListUrl } from '../../../../electron/services/collection/platform'
 import { wbPricingForForm, wbPricingPayload } from '../../../../electron/services/wb/task-settings'
@@ -32,6 +32,7 @@ const formData = ref<Task>(defaults())
 const open = ref(false)
 const mode = ref(true)
 const submitting = ref(false)
+const autoUpConfirming = ref(false)
 const formRef = ref<FormInstance>()
 const ranges = [
   { label: '商品价格', min: 'salePriceMin', max: 'salePriceMax', unit: '₽', precision: 2 },
@@ -60,7 +61,14 @@ const cancelHandle = () => {
   formRef.value?.clearValidate()
 }
 const openDialog = () => {
-  formData.value = { ...defaults(), ...formData.value, ...wbPricingForForm(formData.value), sourceType: String(formData.value.sourceType ?? '0'), sourceService: taskSourceServices(formData.value), platform: 'WB' }
+  formData.value = {
+    ...defaults(),
+    ...formData.value,
+    ...wbPricingForForm(formData.value),
+    sourceType: String(formData.value.sourceType ?? '0'),
+    sourceService: taskSourceServices(formData.value),
+    platform: 'WB',
+  }
   open.value = true
 }
 const saveOldFormdata = () => {}
@@ -77,6 +85,25 @@ const changeShop = () => {
   formData.value.warehouse_id = undefined
 }
 
+const autoUpHandle = async (value: boolean | string | number) => {
+  if (submitting.value || autoUpConfirming.value) return
+  if (!value) {
+    formData.value.isUseAutoUpGoods = false
+    return
+  }
+  const task = formData.value
+  autoUpConfirming.value = true
+  try {
+    const confirmed = await feedback.confirm(
+      '系统将在任务结束后，自动将符合条件的商品，全部上架到指定店铺，请谨慎操作！！',
+      { title: '是否将商品自动上架到店铺 ？' },
+    )
+    if (confirmed && open.value && formData.value === task) task.isUseAutoUpGoods = true
+  } finally {
+    autoUpConfirming.value = false
+  }
+}
+
 const saveHandle = async (execute: boolean) => {
   if (submitting.value) return
   try {
@@ -85,10 +112,12 @@ const saveHandle = async (execute: boolean) => {
     return
   }
   if (!isWbListUrl(formData.value.targetUrl.trim()))
-    return feedback.error('网址必须以 https://www.wildberries.ru/ 开头')
+    return feedback.error('请输入 www.wildberries.ru 域名的 HTTPS 链接')
   for (const range of [
     ...ranges,
-    ...(formData.value.pricingMode === 'filter' ? [{ label: '利润率', min: 'profitMin', max: 'profitMax' }] : []),
+    ...(formData.value.pricingMode === 'filter'
+      ? [{ label: '利润率', min: 'profitMin', max: 'profitMax' }]
+      : []),
   ]) {
     const min = rangeData.value[range.min],
       max = rangeData.value[range.max]
@@ -201,7 +230,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                     <template #label
                       ><label class="flex-center"
                         >目标数量<a-tooltip
-                          title="按 SPU 计算，同一商品的颜色 SKU 合并为一个 SPU；0 或留空表示不限。"
+                          title="选填，留空表示不限数量；填写后，符合条件的商品数量达到目标时任务结束。"
                           ><QuestionCircleOutlined class="info-icon" /></a-tooltip></label
                     ></template>
                     <a-input-number
@@ -222,7 +251,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                     <template #label
                       ><label class="flex-center"
                         >Wildberries 前台链接<a-tooltip
-                          title="网址以 https://www.wildberries.ru/ 开头即可。"
+                          title="支持 WB 商城列表页链接，包括类目链接、店铺链接、搜索结果页链接。"
                           ><QuestionCircleOutlined class="info-icon" /></a-tooltip></label
                     ></template>
                     <a-input v-model:value="formData.targetUrl" placeholder="请输入URL" />
@@ -233,7 +262,23 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
           </section>
           <section>
             <h3 class="section-title">
-              自动上架<a-switch v-model:checked="formData.isUseAutoUpGoods" size="small" />
+              <span>自动上架</span>
+              <a-tooltip title="开启后，任务结束后将自动上架所有符合条件的商品">
+                <QuestionCircleOutlined class="info-icon" />
+              </a-tooltip>
+              <a-switch
+                :checked="formData.isUseAutoUpGoods"
+                :disabled="submitting || autoUpConfirming"
+                size="small"
+                class="ml-10"
+                @change="autoUpHandle"
+              />
+              <a-tooltip title="自动上架为上品帮erp会员专属功能，上架时会消耗上品帮erp的上架额度">
+                <span class="erp-vip-badge">
+                  <img src="@/assets/view/vip-logo.png" class="erp-vip-icon" alt="" />
+                  上品帮 ERP 会员专属
+                </span>
+              </a-tooltip>
             </h3>
             <div class="form-section">
               <a-radio-group
@@ -245,7 +290,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
               </a-radio-group>
               <a-row v-if="mode" :gutter="[16, 16]" class="mt-15">
                 <a-col :span="8"
-                  ><a-form-item label="自动上架店铺"
+                  ><a-form-item
                     ><a-select
                       v-model:value="formData.client_id"
                       @change="changeShop"
@@ -262,7 +307,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                   ></a-col
                 >
                 <a-col :span="8"
-                  ><a-form-item label="自动上架仓库"
+                  ><a-form-item
                     ><a-select
                       v-model:value="formData.warehouse_id"
                       :disabled="!formData.isUseAutoUpGoods || !formData.client_id"
@@ -278,7 +323,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                   ></a-col
                 >
                 <a-col :span="8"
-                  ><a-form-item label="自动上架库存"
+                  ><a-form-item
                     ><a-input-number
                       v-model:value="formData.stock"
                       :disabled="!formData.isUseAutoUpGoods"
@@ -288,26 +333,35 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                 ></a-col>
               </a-row>
               <a-row v-else :gutter="[16, 16]" class="mt-15">
-                <a-col :span="12"
-                  ><a-form-item label="上架配置"
-                    ><a-select
-                      v-model:value="formData.upDataConfigId"
-                      :disabled="!formData.isUseAutoUpGoods"
-                      placeholder="请选择上架配置"
-                      allow-clear
-                      ><a-select-option
-                        v-for="config in configList"
-                        :key="config._id"
-                        :value="config._id"
-                        >{{ config.name }}</a-select-option
-                      ></a-select
-                    ></a-form-item
-                  ></a-col
-                >
-                <a-col :span="12"
-                  ><a-button type="link" @click="goConfig">管理上架配置</a-button
-                  ><a-button type="link" @click="emit('refreshConfig')">刷新配置</a-button></a-col
-                >
+                <a-col :span="24">
+                  <a-form-item>
+                    <div class="upload-config-row">
+                      <a-select
+                        v-model:value="formData.upDataConfigId"
+                        class="upload-config-select"
+                        :disabled="!formData.isUseAutoUpGoods"
+                        placeholder="请选择上架配置"
+                        allow-clear
+                        @dropdown-visible-change="emit('refreshConfig')"
+                      >
+                        <a-select-option
+                          v-for="config in configList"
+                          :key="config._id"
+                          :value="config._id"
+                        >{{ config.name }}</a-select-option>
+                      </a-select>
+                      <div class="auto-col">
+                        <a-button type="link" @click="goConfig">
+                          <template #icon><EditOutlined /></template>
+                          修改配置
+                        </a-button>
+                        <a-tooltip title="跳转到默认浏览器打开ERP修改上架配置，请确保登录的账号一致。修改配置后请重新选择上架配置获取最新数据。">
+                          <QuestionCircleOutlined class="info-icon" />
+                        </a-tooltip>
+                      </div>
+                    </div>
+                  </a-form-item>
+                </a-col>
               </a-row>
             </div>
           </section>

@@ -70,7 +70,7 @@ export class TaskManager {
     const { upMode, rejustType, rejustValue, targetProfitPercent, targetProfitPercentMax, ...fields } = taskData
     taskData = { ...sourceServicePayload(fields), platform: taskPlatform(taskData), ...pricingPayload(taskData) } as Task
     if (taskPlatform(taskData) === 'WB' && !isWbListUrl(taskData.targetUrl))
-      return Promise.reject(new Error('网址必须以 https://www.wildberries.ru/ 开头'))
+      return Promise.reject(new Error('请输入 www.wildberries.ru 域名的 HTTPS 链接'))
     return new Promise(async (resolve, reject) => {
       let collection: Collection | null = null
       if (

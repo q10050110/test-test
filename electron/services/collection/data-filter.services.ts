@@ -5,6 +5,8 @@ import { SysTemUtils } from '../../utils/system.js'
 import { BaseDataRequestError } from './collection-errors.services.js'
 import type { CollectionPlatform } from './platform.js'
 import { filterWbGoods } from '../wb/filter.services.js'
+import { decodeWbFormData } from '../wb/data.services.js'
+import { pricingForForm } from './pricing-settings.js'
 export class DataProcessService {
   private data: Map<string, any> = new Map()
   constructor(private readonly platform: CollectionPlatform = 'OZON') { }
@@ -92,17 +94,24 @@ export class DataProcessService {
   /**
    * 获取详细数据
    */
-  async getDetailData(params: { taskId: string; reqDatas: any[] }, signal?: AbortSignal) {
+  async getDetailData(params: { taskId: string; reqDatas: any[] } & Pick<Task, 'pricingMode' | 'basePriceType' | 'myProfitPercent'>, signal?: AbortSignal) {
     signal?.throwIfAborted()
     try {
       const { taskId, reqDatas } = params
+      const requestDatas = this.platform === 'WB' ? reqDatas.map(goods => {
+        const skus = decodeWbFormData(goods.formData)?.goods_arr
+        if (!Array.isArray(skus)) throw new Error(`WB 商品 ${goods.id} 缺少 formData.goods_arr，无法请求商品筛选`)
+        return { ...goods, skus }
+      }) : reqDatas
       const res = await request({
-        url: '/api/auto/filterGoods/goodsFilter2',
+        url: this.platform === 'OZON' && pricingForForm(params).pricingMode === 'preset'
+          ? '/api/auto/filterGoods/goodsFilter'
+          : '/api/auto/filterGoods/goodsFilter2',
         method: 'post',
         signal,
         data: {
           taskId,
-          reqDatas
+          reqDatas: requestDatas
         },
       })
       signal?.throwIfAborted()

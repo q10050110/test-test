@@ -51,14 +51,26 @@ section {
 
 .flex-center {
   font-size: 14px;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  line-height: 22px;
+  vertical-align: middle;
+}
+
+:deep(.ant-radio-wrapper) {
+  align-items: center;
 }
 
 .info-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 14px;
   width: 14px;
   height: 14px;
+  line-height: 1;
+  vertical-align: middle;
   color: #ccc;
   cursor: help;
   font-size: 14px;
@@ -153,11 +165,31 @@ section {
 }
 
 .auto-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
   color: #5a89ff;
   font-size: 14px;
   cursor: pointer;
-  margin-top: 2px;
-  margin-left: 20px;
+}
+
+.upload-config-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+
+  :deep(.upload-config-select) {
+    width: 200px;
+    flex: 0 0 200px;
+  }
+
+  :deep(.ant-btn) {
+    display: inline-flex;
+    align-items: center;
+    padding: 0;
+  }
 }
 
 :deep(.ant-radio-checked) {

@@ -63,7 +63,7 @@ function page() {
 }
 const timing = { timeoutMs: 500, pollMs: 1, settleMs: 0 }
 
-test('all four services are clicked by option text and already checked items are not toggled off', async () => {
+test('all three services are clicked by option text and already checked items are not toggled off', async () => {
   const p = page(),
     selected = Object.keys(sourceServiceLabels)
   const result = await applySourceServices(
@@ -75,23 +75,30 @@ test('all four services are clicked by option text and already checked items are
   assert.deepEqual(p.clicks, selected)
   assert.ok(selected.every((key) => result.controls[key]!.selected))
   await applySourceServices(p.execute, selected, new AbortController().signal, timing)
-  assert.equal(p.clicks.length, 4)
+  assert.equal(p.clicks.length, 3)
 })
 
-test('page selections clear inherited checks and exactly distinguish shipping from dropshipping with shipping', async () => {
+test('page selections clear inherited checks and combine dropshipping with free shipping', async () => {
   const p = page()
   p.controls.get('freeReturn').checked = true
   await applySourceServices(
     p.execute,
-    ['freeShippingDropshipping', 'freeShipping'],
+    ['dropshipping', 'freeShipping'],
     new AbortController().signal,
     timing,
   )
-  assert.deepEqual(p.clicks, ['freeShippingDropshipping', 'freeShipping', 'freeReturn'])
-  assert.equal(p.controls.get('dropshipping').checked, false)
+  assert.deepEqual(p.clicks, ['dropshipping', 'freeShipping', 'freeReturn'])
+  assert.equal(p.controls.get('dropshipping').checked, true)
   assert.equal(p.controls.get('freeReturn').checked, false)
   await applySourceServices(p.execute, [], new AbortController().signal, timing)
   assert.ok([...p.controls.values()].every((control) => !control.checked))
+})
+
+test('legacy removed service is never clicked or required by runtime selection', async () => {
+  const p = page()
+  const state = await applySourceServices(p.execute, ['freeShippingDropshipping', 'freeShipping'], new AbortController().signal, timing)
+  assert.deepEqual(p.clicks, ['freeShipping'])
+  assert.equal('freeShippingDropshipping' in state.controls, false)
 })
 
 test('matching service text inside product cards is never treated as a filter control', async () => {

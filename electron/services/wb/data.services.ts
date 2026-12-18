@@ -1,5 +1,7 @@
 import { deflateSync, inflateSync } from 'node:zlib'
 import { mapConcurrent } from '../common/concurrent-map.services.js'
+import { TaskCancelledError } from '../common/task-scope.services.js'
+import { WbRiskError } from './request-recovery.services.js'
 
 export interface WbListCard {
   id: string
@@ -77,6 +79,7 @@ export function wbSkuUrl(ids: string[]) {
 export interface WbDataSource {
   json(url: string, signal: AbortSignal, valid: (data: any) => boolean): Promise<any>
 }
+export type WbGoodsFailureObserver = (card: WbListCard, error: unknown) => void
 
 /** 一行一个 SPU；颜色递归展开，同 SPU、有库存且有价格的 SKU 写入 goods_arr。 */
 export class WbSpuLoader {
@@ -84,27 +87,21 @@ export class WbSpuLoader {
     string,
     Promise<{ card: WbListCard; raw: any; prefix: string } | undefined>
   >()
-  constructor(private readonly source: WbDataSource) {}
+  constructor(private readonly source: WbDataSource) { }
 
   private card(card: WbListCard, signal: AbortSignal) {
     const cached = this.cards.get(card.id)
     if (cached) return cached
     const pending = (async () => {
-      const imagePrefix = card.image.includes('/images/')
-        ? card.image.split('images/')[0]!.replace(/wbbasket\.ru(?=\/)/i, 'wbcontent.net')
-        : undefined
-      for (const prefix of new Set(
-        [imagePrefix, wbImagePrefix(card.id)].filter(Boolean) as string[],
-      )) {
-        const raw = await this.source.json(
-          `${prefix}info/ru/card.json`,
-          signal,
-          (value) => String(value?.nm_id) === card.id && Number(value?.imt_id) > 0,
-        )
-        signal.throwIfAborted()
-        if (raw && String(raw.nm_id) === card.id && Number(raw.imt_id) > 0)
-          return { card, raw, prefix }
-      }
+      const prefix = wbImagePrefix(card.id)
+      const raw = await this.source.json(
+        `${prefix}info/ru/card.json`,
+        signal,
+        (value) => String(value?.nm_id) === card.id && Number(value?.imt_id) > 0,
+      )
+      signal.throwIfAborted()
+      if (raw && String(raw.nm_id) === card.id && Number(raw.imt_id) > 0)
+        return { card, raw, prefix }
       return undefined
     })()
     this.cards.set(card.id, pending)
@@ -117,11 +114,32 @@ export class WbSpuLoader {
     return pending
   }
 
-  async load(cards: WbListCard[], signal: AbortSignal): Promise<WbExportRow[]> {
+  async load(
+    cards: WbListCard[],
+    signal: AbortSignal,
+    onFailure?: WbGoodsFailureObserver,
+  ): Promise<WbExportRow[]> {
+    const failed = new Set<string>()
+    const reportFailure = (card: WbListCard, error: unknown, active = signal) => {
+      active.throwIfAborted()
+      if (error instanceof WbRiskError || error instanceof TaskCancelledError) throw error
+      if (failed.has(card.id)) return
+      failed.add(card.id)
+      onFailure?.(card, error)
+    }
+    const loadCard = async (card: WbListCard, active: AbortSignal) => {
+      if (failed.has(card.id)) return undefined
+      try {
+        return await this.card(card, active)
+      } catch (error) {
+        reportFailure(card, error, active)
+        return undefined
+      }
+    }
     const listed = await mapConcurrent(
       cards,
       20,
-      (card, _i, active) => this.card(card, active),
+      (card, _i, active) => loadCard(card, active),
       signal,
     )
     const groups = new Map<
@@ -163,7 +181,7 @@ export class WbSpuLoader {
           pending,
           20,
           (id, _i, active) =>
-            this.card(
+            loadCard(
               { id, url: `https://www.wildberries.ru/catalog/${id}/detail.aspx`, image: '' },
               active,
             ),
@@ -180,126 +198,150 @@ export class WbSpuLoader {
     const ids = [...new Set([...groups.values()].flatMap((group) => [...group.entries.keys()]))]
     const products = new Map<string, any>()
     for (let offset = 0; offset < ids.length; offset += 1000) {
-      const data = await this.source.json(
-        wbSkuUrl(ids.slice(offset, offset + 1000)),
-        signal,
-        (value) => Array.isArray(value?.products),
-      )
-      for (const product of data?.products ?? []) products.set(String(product.id), product)
+      const batch = ids.slice(offset, offset + 1000)
+      const request = (ids: string[], active: AbortSignal) =>
+        this.source.json(wbSkuUrl(ids), active, (value) => Array.isArray(value?.products))
+      let responses: any[]
+      try {
+        responses = [await request(batch, signal)]
+      } catch (error) {
+        signal.throwIfAborted()
+        if (error instanceof WbRiskError || error instanceof TaskCancelledError) throw error
+        // 批量详情失败后逐个获取，避免一个异常 SKU 影响其他 SPU。
+        responses = await mapConcurrent(batch, 20, async (id, _i, active) => {
+          try {
+            if (batch.length === 1) throw error
+            return await request([id], active)
+          } catch (itemError) {
+            reportFailure(
+              { id, url: `https://www.wildberries.ru/catalog/${id}/detail.aspx`, image: '' },
+              itemError,
+              active,
+            )
+            return undefined
+          }
+        }, signal)
+      }
+      for (const data of responses)
+        for (const product of data?.products ?? []) products.set(String(product.id), product)
     }
     const rows: WbExportRow[] = []
     for (const [spuId, group] of groups) {
       signal.throwIfAborted()
-      const skus = new Map<string, any>()
-      for (const id of group.ids) {
-        const entry = group.entries.get(id),
-          product = products.get(id)
-        if (!entry || !product) {
-          group.missing.add(id)
-          continue
-        }
-        const sizes = (Array.isArray(product.sizes) ? product.sizes : []).filter(
-          (size: any) =>
-            Number(size?.price?.product) > 0 &&
-            size.stocks?.some((stock: any) => Number(stock.qty) > 0),
-        )
-        if (!sizes.length) continue
-        const { raw, card, prefix } = entry
-        const options = (Array.isArray(raw.options) ? raw.options : []).filter(
-          (item: any) => item.name !== 'weight',
-        )
-        const weight =
-          wbNumber(options.find((item: any) => item.name === 'Вес с упаковкой (кг)')?.value) ??
-          wbNumber(product.weight)
-        if (weight != null) options.push({ charc_type: 4, value: weight, name: 'weight' })
-        const dimensions = Object.fromEntries(
-          [
-            ['length', 'Длина упаковки'],
-            ['width', 'Ширина упаковки'],
-            ['height', 'Высота упаковки'],
-          ].map(([key, name]) => [
-            key,
-            wbNumber(options.find((item: any) => item.name === name)?.value),
-          ]),
-        )
-        const price = Number(sizes[0].price.product) / 100
-        const images = Array.from(
-          { length: Number(raw.media?.photo_count || product.pics || 0) },
-          (_v, i) => `${prefix}images/big/${i + 1}.webp`,
-        )
-        const sizeNames = new Map<string, any>()
-        for (const size of sizes)
-          sizeNames.set(size.name ?? '', {
-            wbSize: size.name ?? '',
-            techSize: size.origName ?? '0',
-            price: `${Number(size.price.product) / 100} ₽`,
-          })
-        skus.set(id, {
-          goods_id: id,
-          nm_id: raw.nm_id,
-          imt_id: raw.imt_id,
-          subject_id: raw.data?.subject_id,
-          subject_root_id: raw.data?.subject_root_id,
-          name: raw.imt_name || product.name || card.name,
-          description: raw.description,
-          brand_name: raw.selling?.brand_name || product.brand || card.brand,
-          images: images.length ? images : card.image ? [card.image] : [],
-          colors: raw.colors,
-          options,
-          sizes_table: [...sizeNames.values()],
-          price,
-          origin_price: price,
-          new_origin_price: price,
-          dimensions,
-          weight,
-          goods_source_url: card.url,
-          ...(raw.media?.has_video
-            ? {
+      try {
+        const skus = new Map<string, any>()
+        for (const id of group.ids) {
+          const entry = group.entries.get(id),
+            product = products.get(id)
+          if (!entry || !product) {
+            group.missing.add(id)
+            continue
+          }
+          const sizes = (Array.isArray(product.sizes) ? product.sizes : []).filter(
+            (size: any) =>
+              Number(size?.price?.product) > 0 &&
+              size.stocks?.some((stock: any) => Number(stock.qty) > 0),
+          )
+          if (!sizes.length) continue
+          const { raw, card, prefix } = entry
+          const options = (Array.isArray(raw.options) ? raw.options : []).filter(
+            (item: any) => item.name !== 'weight',
+          )
+          const weight =
+            wbNumber(options.find((item: any) => item.name === 'Вес с упаковкой (кг)')?.value) ??
+            wbNumber(product.weight)
+          if (weight != null) options.push({ charc_type: 4, value: weight, name: 'weight' })
+          const dimensions = Object.fromEntries(
+            [
+              ['length', 'Длина упаковки'],
+              ['width', 'Ширина упаковки'],
+              ['height', 'Высота упаковки'],
+            ].map(([key, name]) => [
+              key,
+              wbNumber(options.find((item: any) => item.name === name)?.value),
+            ]),
+          )
+          const price = Number(sizes[0].price.product) / 100
+          const images = Array.from(
+            { length: Number(raw.media?.photo_count || product.pics || 0) },
+            (_v, i) => `${prefix}images/big/${i + 1}.webp`,
+          )
+          const sizeNames = new Map<string, any>()
+          for (const size of sizes)
+            sizeNames.set(size.name ?? '', {
+              wbSize: size.name ?? '',
+              techSize: size.origName ?? '0',
+              price: `${Number(size.price.product) / 100} ₽`,
+            })
+          skus.set(id, {
+            goods_id: id,
+            nm_id: raw.nm_id,
+            imt_id: raw.imt_id,
+            subject_id: raw.data?.subject_id,
+            subject_root_id: raw.data?.subject_root_id,
+            name: raw.imt_name || product.name || card.name,
+            description: raw.description,
+            brand_name: raw.selling?.brand_name || product.brand || card.brand,
+            images: images.length ? images : card.image ? [card.image] : [],
+            colors: raw.colors,
+            options,
+            sizes_table: [...sizeNames.values()],
+            price,
+            origin_price: price,
+            new_origin_price: price,
+            dimensions,
+            weight,
+            goods_source_url: card.url,
+            ...(raw.media?.has_video
+              ? {
                 video: `https://videonme-basket-${String(Math.floor((Number(id) % 144) / 12) + 1).padStart(2, '0')}.wbbasket.ru/vol${Number(id) % 144}/part${Math.floor(Number(id) / 10000)}/${id}/mp4/360p/1.mp4`,
               }
-            : {}),
+              : {}),
+          })
+        }
+        if (!skus.size) continue
+        const { card, raw } = group.representative
+        const representative = skus.get(card.id) ?? skus.values().next().value!
+        const product = products.get(card.id)
+        const listingSize =
+          product?.sizes?.find(
+            (size: any) =>
+              Number(size?.price?.product) > 0 &&
+              size.stocks?.some((stock: any) => Number(stock.qty) > 0),
+          ) ?? product?.sizes?.find((size: any) => Number(size?.price?.product) > 0)
+        const goods_arr = [...skus.values()].map((sku) => ({
+          ...sku,
+          colors: (Array.isArray(sku.colors) ? sku.colors : []).filter((id: any) =>
+            skus.has(String(id)),
+          ),
+        }))
+        const missing_sku_ids = [...group.missing]
+        rows.push({
+          ...card,
+          spuId,
+          category: raw.subj_name,
+          name: raw.imt_name || card.name,
+          image: representative.images[0] || card.image,
+          brand: raw.selling?.brand_name || card.brand,
+          price: Number(listingSize?.price?.product) / 100 || representative.price,
+          rating: wbNumber(product?.reviewRating) ?? card.rating,
+          ratingCount: wbNumber(product?.feedbacks) ?? card.ratingCount,
+          weight: representative.weight,
+          ...representative.dimensions,
+          skuCount: goods_arr.length,
+          missingSkuCount: missing_sku_ids.length,
+          formData: {
+            collect_type: 'WB',
+            collect_url: card.url,
+            currency_code: 'RUB',
+            imt_id: spuId,
+            goods_arr,
+            ...(missing_sku_ids.length ? { missing_sku_ids } : {}),
+          },
         })
+      } catch (error) {
+        reportFailure(group.representative.card, error)
       }
-      if (!skus.size) continue
-      const { card, raw } = group.representative
-      const representative = skus.get(card.id) ?? skus.values().next().value!
-      const product = products.get(card.id)
-      const listingSize =
-        product?.sizes?.find(
-          (size: any) =>
-            Number(size?.price?.product) > 0 &&
-            size.stocks?.some((stock: any) => Number(stock.qty) > 0),
-        ) ?? product?.sizes?.find((size: any) => Number(size?.price?.product) > 0)
-      const goods_arr = [...skus.values()].map((sku) => ({
-        ...sku,
-        colors: (Array.isArray(sku.colors) ? sku.colors : []).filter((id: any) =>
-          skus.has(String(id)),
-        ),
-      }))
-      const missing_sku_ids = [...group.missing]
-      rows.push({
-        ...card,
-        spuId,
-        category: raw.subj_name,
-        name: raw.imt_name || card.name,
-        image: representative.images[0] || card.image,
-        brand: raw.selling?.brand_name || card.brand,
-        price: Number(listingSize?.price?.product) / 100 || representative.price,
-        rating: wbNumber(product?.reviewRating) ?? card.rating,
-        ratingCount: wbNumber(product?.feedbacks) ?? card.ratingCount,
-        weight: representative.weight,
-        ...representative.dimensions,
-        skuCount: goods_arr.length,
-        missingSkuCount: missing_sku_ids.length,
-        formData: {
-          collect_type: 'WB',
-          collect_url: card.url,
-          currency_code: 'RUB',
-          imt_id: spuId,
-          goods_arr,
-          ...(missing_sku_ids.length ? { missing_sku_ids } : {}),
-        },
-      })
     }
     return rows
   }

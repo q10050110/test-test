@@ -10,6 +10,7 @@ import { taskPlatform, type CollectionPlatform } from './platform.js'
 import { wbUploadSkus } from '../wb/data.services.js'
 import { toWbPickRecord } from '../wb/record.services.js'
 import { formatWbCollection, type WbAttribute } from '../wb/collection-format.services.js'
+import { mergeWbFilteredSkus } from '../wb/sku-merge.services.js'
 import { mapConcurrent } from '../common/concurrent-map.services.js'
 let configList: ConfigList = []
 let shopList: ShopData[] = []
@@ -308,7 +309,7 @@ export const autoSaveData = async (data: { taskId: string; datas: any[]; platfor
     signal?.throwIfAborted()
     const chunk = await mapConcurrent(datas.splice(0, 1000), 8, async (item, _index, active) => {
       if ((data.platform ?? taskPlatform(item)) !== 'WB') return item
-      const skus = wbUploadSkus(item)
+      const skus = mergeWbFilteredSkus(wbUploadSkus(item), item.skus)
       const subjectID = skus[0]?.subject_id
       if (!subjectID) throw new Error('WB 商品缺少类目 ID，无法封装采集属性')
       const res = await request<{ code: number; data: WbAttribute[] }, { code: number; data: WbAttribute[] }>({

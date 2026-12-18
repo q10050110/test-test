@@ -33,7 +33,7 @@ const card = (
   <span class="price__lower-price">${price}</span><del class="price__old-price">2 000 ₽</del>
   <span class="address-rate-mini">4,8</span><span class="product-card__count">1 234 оценки</span></article>`
 
-test('WB validates only the ru prefix and legacy tasks remain OZON', () => {
+test('WB validates the www.wildberries.ru HTTPS domain without restricting paths or search parameters', () => {
   assert.equal(taskPlatform({}), 'OZON')
   assert.equal(taskPlatform({ platform: 'WB' }), 'WB')
   for (const url of [
@@ -43,6 +43,11 @@ test('WB validates only the ru prefix and legacy tasks remain OZON', () => {
     'https://www.wildberries.ru/any-path',
     'https://www.wildberries.ru/catalog/0/search.aspx?search=test',
     'https://www.wildberries.ru/brands/test',
+    'https://www.wildberries.ru/catalog/0/search.aspx?search=%E5%AE%B6%E5%B1%85%E6%94%B6%E7%BA%B3',
+    'https://www.wildberries.ru/catalog/0/search.aspx?search=家居收纳',
+    'https://www.wildberries.ru',
+    'https://www.wildberries.ru?search=test',
+    'https://WWW.WILDBERRIES.RU/catalog/0/search.aspx?search=test',
   ])
     assert.equal(isWbListUrl(url), true, url)
   for (const url of [
@@ -51,6 +56,9 @@ test('WB validates only the ru prefix and legacy tasks remain OZON', () => {
     'https://wildberries.ru/catalog/1/detail.aspx',
     'https://wildberries.cn/seller/123',
     'https://user:pass@wildberries.ru/catalog/1',
+    'https://www.wildberries.ru.evil.test/catalog/1',
+    'https://www.wildberries.ru@evil.test/catalog/1',
+    'https://user:pass@www.wildberries.ru/catalog/1',
     'https://ozon.ru/catalog/test',
     'bad',
   ])

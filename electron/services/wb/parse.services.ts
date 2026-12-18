@@ -6,10 +6,10 @@ import type {
   GoodsFailureObserver,
   SellerDataSource,
 } from '../common/ozon-parse.services.js'
-import { wbImagePrefix, type WbListCard, type WbExportRow } from './data.services.js'
+import { wbImagePrefix, type WbListCard, type WbExportRow, type WbGoodsFailureObserver } from './data.services.js'
 
 type WbPageSource = SellerDataSource & {
-  loadWbSpus?: (cards: WbListCard[], signal: AbortSignal) => Promise<WbExportRow[]>
+  loadWbSpus?: (cards: WbListCard[], signal: AbortSignal, onFailure?: WbGoodsFailureObserver) => Promise<WbExportRow[]>
 }
 
 const number = (text: string) => {
@@ -101,6 +101,7 @@ export class WbParseService extends ParseService {
   }
   private readonly discovered = new Set<string>()
   private readonly seenCards = new Set<string>()
+  private readonly listedCards = new Set<string>()
   private readonly delivered = new Set<string>()
   private readonly inFlight = new Set<string>()
   private readonly wbLifetime = new AbortController()
@@ -111,16 +112,17 @@ export class WbParseService extends ParseService {
     signal?: AbortSignal,
     onGoods?: GoodsConsumer,
     onBatch?: GoodsBatchObserver,
-    _onFailure?: GoodsFailureObserver,
+    onFailure?: GoodsFailureObserver,
   ) {
     const active = signal
       ? AbortSignal.any([signal, this.wbLifetime.signal])
       : this.wbLifetime.signal
     active.throwIfAborted()
     const cards = parseWbCards(html ?? '', domain).filter((item) => !this.seenCards.has(item.id))
+    for (const card of cards) this.listedCards.add(card.id)
     if (!cards.length) return []
     if (!this.source.loadWbSpus) throw new Error('WB SPU 详情服务未配置')
-    const rows = await this.source.loadWbSpus(cards, active)
+    const rows = await this.source.loadWbSpus(cards, active, onFailure)
     active.throwIfAborted()
     const batch = new Set<string>()
     const goods = rows.filter((row) => {
@@ -156,6 +158,9 @@ export class WbParseService extends ParseService {
   override getDataCount() {
     return this.discovered.size
   }
+  getListedDataCount() {
+    return this.listedCards.size
+  }
   override async '1688Parse'(html: any) {
     const result = await super['1688Parse'](html)
     if (
@@ -168,6 +173,7 @@ export class WbParseService extends ParseService {
   override destroy() {
     this.wbLifetime.abort(new Error('WB 解析服务已释放'))
     this.discovered.clear()
+    this.listedCards.clear()
     this.seenCards.clear()
     this.delivered.clear()
     this.inFlight.clear()

@@ -62,7 +62,10 @@ window.electronAPI.on('unmaximize', () => {
     </div>
     <div class="drag"></div>
     <div class="right">
-      <a-tag v-if="store.platform === 'WB'" color="purple">BETA 内测免费</a-tag>
+      <div v-if="store.platform === 'WB'" class="beta-badge">
+        <span class="beta-badge__label">BETA</span>
+        <span>内测免费</span>
+      </div>
       <div v-else class="customer-vip" @click="userStore.setShowVipModal(true, true)">
         <img src="@/assets/window/vip.png" style="margin-right: 5px" />
         开通/续费VIP
@@ -142,6 +145,30 @@ window.electronAPI.on('unmaximize', () => {
     display: flex;
     justify-content: flex-end;
     align-items: center;
+
+    .beta-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 28px;
+      padding: 0 10px;
+      margin-right: 8px;
+      border: 1px solid #dce6f5;
+      border-radius: 14px;
+      background: #f7faff;
+      color: #5274a4;
+      font-size: 12px;
+      white-space: nowrap;
+
+      &__label {
+        padding: 0 5px;
+        border-radius: 4px;
+        background: #93a8c6;
+        color: #fff;
+        font-weight: 600;
+        line-height: 16px;
+      }
+    }
 
     img {
       width: 20px;

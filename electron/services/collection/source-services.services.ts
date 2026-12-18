@@ -1,8 +1,8 @@
 import { TaskScope, TaskTimeoutError, abortableDelay } from '../common/task-scope.services.js'
+import { taskSourceServices } from './source-settings.js'
 
 export const sourceServiceLabels = {
   dropshipping: '一件代发',
-  freeShippingDropshipping: '1件代发包邮',
   freeShipping: '包邮',
   freeReturn: '退货包运费',
 } as const
@@ -63,9 +63,10 @@ export async function applySourceServices(
     onStage?: (label: string) => void
   } = {},
 ) {
-  for (const key of services)
+  const activeServices = taskSourceServices({ sourceService: services })
+  for (const key of activeServices)
     if (!Object.hasOwn(sourceServiceLabels, key)) throw new Error(`未知1688货源服务：${key}`)
-  const wanted = new Set(services)
+  const wanted = new Set(activeServices)
   const scope = new TaskScope(signal)
   let pending = '等待筛选控件'
   try {

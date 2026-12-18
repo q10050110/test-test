@@ -615,21 +615,25 @@ defineExpose({
                         @change="modeChangeHandle(formData.isUseCategorySelect as 0 | 1)"
                         style="display: flex"
                       >
-                        <a-radio class="flex-center" size="small" :value="1">
-                          OZON前台链接
-                          <a-tooltip
-                            title="支持OZON商城的列表页，如：类目链接、店铺链接、搜索结果页链接"
-                          >
-                            <QuestionCircleOutlined class="info-icon" />
-                          </a-tooltip>
+                        <a-radio size="small" :value="1">
+                          <span class="flex-center">
+                            OZON前台链接
+                            <a-tooltip
+                              title="支持OZON商城的列表页，如：类目链接、店铺链接、搜索结果页链接"
+                            >
+                              <QuestionCircleOutlined class="info-icon" />
+                            </a-tooltip>
+                          </span>
                         </a-radio>
-                        <a-radio class="flex-center" size="small" :value="0">
-                          类目选品
-                          <a-tooltip
-                            title="类目选品是通过查询热销商品数据，并根据选品条件选出对应商品，然后再去获取ozon前台商品售价以及跟卖数据"
-                          >
-                            <QuestionCircleOutlined class="info-icon" />
-                          </a-tooltip>
+                        <a-radio size="small" :value="0">
+                          <span class="flex-center">
+                            类目选品
+                            <a-tooltip
+                              title="类目选品是通过查询热销商品数据，并根据选品条件选出对应商品，然后再去获取ozon前台商品售价以及跟卖数据"
+                            >
+                              <QuestionCircleOutlined class="info-icon" />
+                            </a-tooltip>
+                          </span>
                         </a-radio>
                       </a-radio-group>
                     </template>
@@ -742,13 +746,13 @@ defineExpose({
                   </a-col>
                 </template>
                 <template v-else>
-                  <a-col :span="8">
+                  <a-col :span="24">
                     <a-form-item>
-                      <div style="display: flex">
+                      <div class="upload-config-row">
                         <a-select
                           placeholder="请选择上架配置"
                           v-model:value="formData.upDataConfigId"
-                          style="width: 200px"
+                          class="upload-config-select"
                           allowClear
                           :disabled="!formData.isUseAutoUpGoods"
                           :get-popup-container="(triggerNode) => triggerNode.parentNode"
@@ -762,9 +766,11 @@ defineExpose({
                             {{ item.name }}
                           </a-select-option>
                         </a-select>
-                        <div class="auto-col" style="display: flex" @click="goErp">
-                          <EditOutlined />
-                          <a-button type="link">修改配置</a-button>
+                        <div class="auto-col">
+                          <a-button type="link" @click="goErp">
+                            <template #icon><EditOutlined /></template>
+                            修改配置
+                          </a-button>
                           <a-tooltip
                             title="【跳转到默认浏览器打开ERP修改上架配置，请确保登陆的账号一致。
 修改配置后请重新选择上架配置获取最新数据】"
@@ -788,24 +794,28 @@ defineExpose({
                 <a-col :span="24">
                   <a-form-item label="选品方式" required>
                     <a-radio-group v-model:value="formData.aiSelectType" style="width: 100%">
-                      <a-radio :value="0"
-                        >AI选品
-                        <a-tooltip>
-                          <template #title>
-                            <div v-for="(line, index) in tooltipLines" :key="index">{{ line }}</div>
-                          </template>
-                          <QuestionCircleOutlined class="info-icon" />
-                        </a-tooltip>
+                      <a-radio :value="0">
+                        <span class="flex-center">
+                          AI选品
+                          <a-tooltip>
+                            <template #title>
+                              <div v-for="(line, index) in tooltipLines" :key="index">{{ line }}</div>
+                            </template>
+                            <QuestionCircleOutlined class="info-icon" />
+                          </a-tooltip>
+                        </span>
                       </a-radio>
                       <a-radio :value="1">自定义</a-radio>
-                      <a-radio :value="2"
-                        >默认
-                        <a-tooltip>
-                          <template #title>
-                            <div v-for="(line, index) in defaultLines" :key="index">{{ line }}</div>
-                          </template>
-                          <QuestionCircleOutlined class="info-icon" />
-                        </a-tooltip>
+                      <a-radio :value="2">
+                        <span class="flex-center">
+                          默认
+                          <a-tooltip>
+                            <template #title>
+                              <div v-for="(line, index) in defaultLines" :key="index">{{ line }}</div>
+                            </template>
+                            <QuestionCircleOutlined class="info-icon" />
+                          </a-tooltip>
+                        </span>
                       </a-radio>
                     </a-radio-group>
                   </a-form-item>

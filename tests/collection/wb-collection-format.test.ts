@@ -99,7 +99,7 @@ test('WB collection keeps variant packaging in SKU fields and shared titles in f
   assert.equal(data.skus[0]!['10'], 0)
   assert.equal(data.skus[1]!['10'], 1.5)
   assert.equal(data.skus[0]!.name, undefined)
-  assert.equal(data.skus[0]!.options, undefined)
+  assert.deepEqual(data.skus[0]!.options, first.options)
 })
 
 test('WB collection refuses missing SKU/size data instead of creating an empty export', () => {

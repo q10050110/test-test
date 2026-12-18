@@ -583,83 +583,85 @@ onUnmounted(() => {
                 </div>
               </template>
               <template v-if="column.key === 'action'">
-                <a-button
-                  type="link"
-                  :icon="h(CaretRightOutlined)"
-                  v-if="!taskBusy(record)"
-                  @click="checkPlatform(() => startTask(record as Task, true))"
-                  >开始</a-button
-                >
-                <a-button
-                  type="link"
-                  v-if="taskBusy(record)"
-                  :icon="h(PauseCircleFilled)"
-                  :loading="taskClosing(record)"
-                  :disabled="taskClosing(record)"
-                  @click="cancelTask(record._id)"
-                  >{{ taskClosing(record) ? taskViewStatus(record).label : '终止' }}</a-button
-                >
-                <a-tooltip placement="topRight">
-                  <template #title>
-                    <span>任务执行或结束过程中不允许编辑</span>
-                  </template>
+                <div class="task-actions">
                   <a-button
                     type="link"
-                    :icon="h(EditOutlined)"
-                    @click="openTaskDialogHandle(record as Task)"
-                    :disabled="taskBusy(record)"
-                    >编辑</a-button
+                    :icon="h(CaretRightOutlined)"
+                    v-if="!taskBusy(record)"
+                    @click="checkPlatform(() => startTask(record as Task, true))"
+                    >开始</a-button
                   >
-                </a-tooltip>
-                <a-button
-                  type="link"
-                  :icon="h(CopyOutlined)"
-                  @click="checkPlatform(() => copyHandle(record as Task))"
-                  >复制</a-button
-                >
-                <!-- <a-tooltip placement="topRight">
-                <template #title>
-                  <span>{{
-                    record.taskStatus === 'noExecuted'
-                      ? '程序意外中断，已爬取数据自动保存，请尽快导出'
-                      : '导出符合条件的商品表格'
-                  }}</span>
-                </template>
-                <a-button
-                  type="link"
-                  :icon="h(DownloadOutlined)"
-                  :disabled="!record?.tableFilePath"
-                  @click="exportHandle(record?.tableFilePath)"
-                  :style="{
-                    color:
-                      record.taskStatus === 'noExecuted' && record.tableFilePath ? '#f5a23e' : '',
-                  }"
-                  >导出</a-button
-                >
-              </a-tooltip> -->
-                <a-button
-                  type="link"
-                  :icon="h(EyeOutlined)"
-                  @click="goErp(`purchaseRecord?taskId=${record._id}`)"
-                  >查看</a-button
-                >
-                <a-tooltip placement="topRight" v-if="record.isUseAutoUpGoods">
+                  <a-button
+                    type="link"
+                    v-if="taskBusy(record)"
+                    :icon="h(PauseCircleFilled)"
+                    :loading="taskClosing(record)"
+                    :disabled="taskClosing(record)"
+                    @click="cancelTask(record._id)"
+                    >{{ taskClosing(record) ? taskViewStatus(record).label : '终止' }}</a-button
+                  >
+                  <a-tooltip placement="topRight">
+                    <template #title>
+                      <span>任务执行或结束过程中不允许编辑</span>
+                    </template>
+                    <a-button
+                      type="link"
+                      :icon="h(EditOutlined)"
+                      @click="openTaskDialogHandle(record as Task)"
+                      :disabled="taskBusy(record)"
+                      >编辑</a-button
+                    >
+                  </a-tooltip>
+                  <a-button
+                    type="link"
+                    :icon="h(CopyOutlined)"
+                    @click="checkPlatform(() => copyHandle(record as Task))"
+                    >复制</a-button
+                  >
+                  <!-- <a-tooltip placement="topRight">
                   <template #title>
-                    <span>将表格中的商品上架至OZON后台</span>
+                    <span>{{
+                      record.taskStatus === 'noExecuted'
+                        ? '程序意外中断，已爬取数据自动保存，请尽快导出'
+                        : '导出符合条件的商品表格'
+                    }}</span>
                   </template>
                   <a-button
                     type="link"
                     :icon="h(DownloadOutlined)"
-                    :disabled="
-                      record?.autoResult === 'success' ||
-                      !record?.tableFilePath ||
-                      record?.taskStatus === 'noExecuted' ||
-                      taskBusy(record)
-                    "
-                    @click="upGoods(record as Task)"
-                    >上架</a-button
+                    :disabled="!record?.tableFilePath"
+                    @click="exportHandle(record?.tableFilePath)"
+                    :style="{
+                      color:
+                        record.taskStatus === 'noExecuted' && record.tableFilePath ? '#f5a23e' : '',
+                    }"
+                    >导出</a-button
                   >
-                </a-tooltip>
+                </a-tooltip> -->
+                  <a-button
+                    type="link"
+                    :icon="h(EyeOutlined)"
+                    @click="goErp(`purchaseRecord?taskId=${record._id}`)"
+                    >查看</a-button
+                  >
+                  <a-tooltip placement="topRight" v-if="record.isUseAutoUpGoods">
+                    <template #title>
+                      <span>将表格中的商品上架至OZON后台</span>
+                    </template>
+                    <a-button
+                      type="link"
+                      :icon="h(DownloadOutlined)"
+                      :disabled="
+                        record?.autoResult === 'success' ||
+                        !record?.tableFilePath ||
+                        record?.taskStatus === 'noExecuted' ||
+                        taskBusy(record)
+                      "
+                      @click="upGoods(record as Task)"
+                      >上架</a-button
+                    >
+                  </a-tooltip>
+                </div>
               </template>
             </template>
           </a-table>
@@ -761,6 +763,14 @@ onUnmounted(() => {
     min-height: 0;
     overflow: hidden;
     overflow-y: auto;
+  }
+
+  .task-actions {
+    display: grid;
+    grid-template-columns: repeat(2, max-content);
+    justify-content: start;
+    align-items: center;
+    column-gap: 8px;
   }
 
   .pagination {

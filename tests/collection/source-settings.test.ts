@@ -17,8 +17,20 @@ test('sourceService accepts arrays, single strings, delimited strings and JSON s
   assert.deepEqual(taskSourceServices({ sourceService: 'freeShipping' }), ['freeShipping'])
   assert.deepEqual(
     taskSourceServices({ sourceService: ['1件代发包邮', 'freeShipping', '1件代发包邮'] }),
-    ['freeShippingDropshipping', 'freeShipping'],
+    ['freeShipping'],
   )
+})
+
+test('removed dropshipping-with-free-shipping values are stripped from legacy settings and submissions', () => {
+  for (const value of [
+    ['freeShippingDropshipping', 'dropshipping'],
+    '1件代发包邮,一件代发',
+    '["一件代发包邮","dropshipping"]',
+  ]) {
+    assert.deepEqual(taskSourceServices({ sourceService: value }), ['dropshipping'])
+    assert.deepEqual(sourceServicePayload({ sourceServices: value }).sourceService, ['dropshipping'])
+  }
+  assert.deepEqual(sourceServicePayload({ sourceService: ['freeShippingDropshipping'] }).sourceService, [])
 })
 
 test('sourceService explicitly clears legacy selections and is the only field submitted', () => {

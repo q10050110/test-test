@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   WbSpuLoader,
   decodeWbFormData,
+  wbImagePrefix,
   type WbDataSource,
 } from '../../electron/services/wb/data.services.js'
 import { WbParseService } from '../../electron/services/wb/parse.services.js'
@@ -91,6 +92,55 @@ test('WB export structure groups listing SKUs by imt_id, expands color cycles an
   loader.destroy()
 })
 
+test('WB card URL is generated only from SKU regardless of list image origin or path', async () => {
+  for (const image of [
+    '',
+    'https://basket-02.wbbasket.ru:443/vol0/part0/123/images/big/1.webp',
+    'https://basket-02.wbcontent.net/vol0/part0/123/images/big/1.webp',
+    'https://other-cdn.example/vol0/part0/123/images/big/1.webp',
+    'https://basket-01.wbcontent.net.evil.test/vol0/part0/123/images/big/1.webp',
+    'https://user:pass@basket-01.wbcontent.net/vol0/part0/123/images/big/1.webp',
+    'https://basket-01.wbcontent.net:8443/vol0/part0/123/images/big/1.webp',
+    'https://basket-01.wbcontent.net/vol0/part0/456/images/big/1.webp',
+    'https://www.wildberries.ru/images/placeholder.webp',
+    'https://cdn.example/placeholder.webp?source=/images/big/1.webp',
+    'not-a-url',
+  ]) {
+    const cardUrls: string[] = []
+    const loader = new WbSpuLoader({ json: async url => {
+      if (url.includes('/detail?')) return { products: [product('123')] }
+      cardUrls.push(url)
+      assert.equal(url, `${wbImagePrefix('123')}info/ru/card.json`)
+      return rawCard('123', 900, ['123'])
+    } })
+    const rows = await loader.load([{ ...listCard('123'), image }], signal(), () => assert.fail('图片来源变化不应导致单品失败'))
+    assert.equal(rows.length, 1)
+    assert.deepEqual(cardUrls, [`${wbImagePrefix('123')}info/ru/card.json`])
+    loader.destroy()
+  }
+})
+
+test('original product link variants do not affect the SKU-derived card URL', async () => {
+  for (const url of [
+    'https://www.wildberries.ru/catalog/123/detail.aspx',
+    'https://www.wildberries.ru/catalog/123/detail.aspx?targetUrl=MI',
+    'https://www.wildberries.ru/catalog/123/detail.aspx?search=家居收纳',
+  ]) {
+    const cardUrls: string[] = []
+    const loader = new WbSpuLoader({ json: async url => {
+      if (url.includes('/detail?')) return { products: [product('123')] }
+      cardUrls.push(url)
+      return rawCard('123', 900, ['123'])
+    } })
+    const rows = await loader.load([{ ...listCard('123'), url, image: 'https://basket-02.wbbasket.ru/vol0/part0/123/images/big/1.webp' }], signal())
+    assert.equal(rows.length, 1)
+    assert.deepEqual(cardUrls, [
+      `${wbImagePrefix('123')}info/ru/card.json`,
+    ])
+    loader.destroy()
+  }
+})
+
 test('WB missing SKU details stay explicit in formData and are not replaced by fake SKU data', async () => {
   const loader = new WbSpuLoader({
     json: async (url) => {
@@ -103,6 +153,86 @@ test('WB missing SKU details stay explicit in formData and are not replaced by f
   assert.equal(row!.skuCount, 1)
   assert.equal(row!.missingSkuCount, 1)
   assert.deepEqual(decodeWbFormData(row!.formData).missing_sku_ids, ['124'])
+})
+
+test('WB card request failure skips one product and keeps concurrent and queued SPUs', async () => {
+  const failure = new Error('WB 商品卡片请求失败；net::ERR_QUIC_PROTOCOL_ERROR')
+  const failures: string[] = []
+  const cards = Array.from({ length: 25 }, (_, i) => listCard(String(1001 + i)))
+  const loader = new WbSpuLoader({ json: async (url, active) => {
+    active.throwIfAborted()
+    if (url.includes('/detail?')) return { products: cards.map(card => product(card.id)) }
+    const id = url.match(/\/(\d+)\/info\//)![1]!
+    if (id === '1001') throw failure
+    return rawCard(id, Number(id), [id])
+  } })
+  const rows = await loader.load(cards, signal(), (card, error) => {
+    assert.equal(error, failure)
+    failures.push(card.id)
+  })
+  assert.deepEqual(failures, ['1001'])
+  assert.deepEqual(rows.map(row => row.id), cards.slice(1).map(card => card.id))
+})
+
+test('WB failed color is recorded as missing while the remaining SPU SKUs are retained', async () => {
+  const failures: string[] = []
+  const loader = new WbSpuLoader({ json: async (url) => {
+    if (url.includes('/detail?')) return { products: [product('123'), product('125')] }
+    const id = url.match(/\/(\d+)\/info\//)![1]!
+    if (id === '124') throw new Error('net::ERR_QUIC_PROTOCOL_ERROR')
+    return rawCard(id)
+  } })
+  const [row] = await loader.load([listCard('123'), listCard('124')], signal(), card => failures.push(card.id))
+  assert.deepEqual(failures, ['124'])
+  assert.deepEqual(decodeWbFormData(row!.formData).goods_arr.map(sku => sku.goods_id), ['123', '125'])
+  assert.deepEqual(decodeWbFormData(row!.formData).missing_sku_ids, ['124'])
+})
+
+test('WB failed detail batch falls back to individual requests and keeps successful SPUs', async () => {
+  const failures: string[] = []
+  const loader = new WbSpuLoader({ json: async (url) => {
+    if (url.includes('/detail?')) {
+      if (url.endsWith('nm=124')) return { products: [product('124')] }
+      throw new Error('Failed to fetch')
+    }
+    const id = url.match(/\/(\d+)\/info\//)![1]!
+    return rawCard(id, Number(id), [id])
+  } })
+  const rows = await loader.load([listCard('123'), listCard('124')], signal(), card => failures.push(card.id))
+  assert.deepEqual(failures, ['123'])
+  assert.deepEqual(rows.map(row => row.id), ['124'])
+})
+
+test('WB cancellation and session risk failures still terminate collection instead of skipping products', async () => {
+  for (const stage of ['card', 'detail']) {
+    for (const cancel of [false, true]) {
+      const controller = new AbortController()
+      const failure = cancel ? new Error('用户取消或窗口关闭') : new WbRiskError()
+      const loader = new WbSpuLoader({ json: async (url) => {
+        if (stage === 'detail' && !url.includes('/detail?')) return rawCard('123', 900, ['123'])
+        if (cancel) controller.abort(failure)
+        throw failure
+      } })
+      await assert.rejects(
+        loader.load([listCard('123')], controller.signal, () => assert.fail('任务级错误不能标记为单品失败')),
+        error => error === failure,
+      )
+    }
+  }
+})
+
+test('WB malformed SPU data does not discard another valid SPU', async () => {
+  const failures: string[] = []
+  const loader = new WbSpuLoader({ json: async (url) => {
+    if (url.includes('/detail?')) return { products: [product('123'), product('124')] }
+    const id = url.match(/\/(\d+)\/info\//)![1]!
+    const raw = rawCard(id, Number(id), [id])
+    if (id === '123') raw.options = [null as any]
+    return raw
+  } })
+  const rows = await loader.load([listCard('123'), listCard('124')], signal(), card => failures.push(card.id))
+  assert.deepEqual(failures, ['123'])
+  assert.deepEqual(rows.map(row => row.id), ['124'])
 })
 
 test('WB row price uses an available size and keeps kg/cm export units', async () => {
@@ -147,6 +277,7 @@ test('WB parse progress and delivery deduplicate SPUs across pages with differen
     received.push(goods.spuId)
   })
   assert.equal(parse.getDataCount(), 1)
+  assert.equal(parse.getListedDataCount(), 2)
   assert.deepEqual(received, ['900'])
   parse.destroy()
   loader.destroy()

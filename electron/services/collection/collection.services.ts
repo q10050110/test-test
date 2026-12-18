@@ -15,7 +15,7 @@ import type { VerificationState } from '../ozon/request-window.services.js'
 import { BaseDataRequestError } from './collection-errors.services.js'
 import { taskPlatform, type CollectionPlatform } from './platform.js'
 import { filterWbGoods } from '../wb/filter.services.js'
-import { matchesProfitRange } from './pricing-settings.js'
+import { matchesProfitRange, pricingForForm } from './pricing-settings.js'
 import { taskSourceServices } from './source-settings.js'
 
 const PROCESSING_HIGH_WATERMARK = 20
@@ -74,7 +74,7 @@ interface CollectionServices {
     | 'getDataCount'
     | 'destroy'
     | 'guessLikeList'
-  >
+  > & { getListedDataCount?(): number }
   data: Pick<
     DataProcessService,
     'getBaseData' | 'aiFilterData' | 'filterData' | 'getDetailData' | 'destroy'
@@ -623,8 +623,9 @@ export class Collection {
           // 已取得页面快照中的新 SKU，滚动无需等待本页接口全部返回。
           job.announce(goods.length)
         }, (goods, error) => {
+          this.startProductLog(String(goods.id), goods)
           const context = this.productLogs.get(String(goods.id))
-          if (context) context.stage = '页面跟卖接口'
+          if (context) context.stage = taskPlatform(this.task) === 'WB' ? 'WB 商品详情' : '页面跟卖接口'
           this.finishProcessing(goods.id, true, { status: '失败', message: this.errorMessage(error) })
         }))
     } finally {
@@ -634,29 +635,37 @@ export class Collection {
   }
 
   private async getHtmlData() {
+    const isWb = taskPlatform(this.task) === 'WB'
     let emptyScrolls = 0
     let bottomCount = 0
     const parsePage = async () => {
+      const before = this.runtime.parse.getListedDataCount?.() ?? 0
       const { html, domain } = await this.productionScope.run(
         (signal) => this.runtime.main.getHTML(signal), 0, '读取页面',
       )
       let announce!: (count: number) => void
       const discovered = new Promise<number>(resolve => { announce = resolve })
       this.producers?.addTask([{ id: `page:${++this.batchIndex}`, kind: 'page', html, domain, announce }])
-      return this.productionScope.run(() => discovered, 0)
+      const count = await this.productionScope.run(() => discovered, 0)
+      if (isWb && this.runtime.parse.getListedDataCount) {
+        return this.runtime.parse.getListedDataCount() - before
+      }
+      return count
     }
     await parsePage()
-    while (!this.targetReached && emptyScrolls < 10 && bottomCount < 3) {
+    while (!this.targetReached && (isWb || emptyScrolls < 10) && bottomCount < 3) {
       await this.waitForProducerCapacity()
       await this.pause('scroll')
       await this.waitForProducerCapacity()
       if (this.targetReached) break
       const moved = await this.productionScope.run(() => this.runtime.main.scrollPage(), this.deps.timing?.operation ?? 30_000, '滚动页面')
-      bottomCount = moved ? 0 : bottomCount + 1
       // 触底后也重新解析，避免漏掉延迟加载的最后一批商品。
       const count = await parsePage()
+      bottomCount = moved || count > 0 ? 0 : bottomCount + 1
       emptyScrolls = count ? 0 : emptyScrolls + 1
-      this.outputLog(`加载商品中，连续无新增 ${emptyScrolls}/10`)
+      this.outputLog(isWb
+        ? '加载商品中'
+        : `加载商品中，连续无新增 ${emptyScrolls}/10`)
     }
     const reason = this.targetReached ? '已达到目标' : bottomCount >= 3 ? '连续3次触底' : '连续10次没有新商品'
 
@@ -761,6 +770,7 @@ export class Collection {
     const detail = await this.runProductStage('商品筛选及翻译接口', () => this.runtime.data.getDetailData(
       {
         taskId: this.task._id,
+        pricingMode: pricingForForm(this.task).pricingMode,
         reqDatas: [
           {
             ...goods,

@@ -2,8 +2,6 @@ type SourceSettings = { sourceService?: unknown; sourceServices?: unknown }
 const labels: Record<string, string> = {
   一件代发: 'dropshipping',
   '1件代发': 'dropshipping',
-  一件代发包邮: 'freeShippingDropshipping',
-  '1件代发包邮': 'freeShippingDropshipping',
   包邮: 'freeShipping',
   退货包运费: 'freeReturn',
 }
@@ -31,6 +29,7 @@ export function taskSourceServices(task: SourceSettings): string[] {
         .filter((item): item is string => typeof item === 'string')
         .map((item) => item.trim())
         .filter(Boolean)
+        .filter(item => !['freeShippingDropshipping', '1件代发包邮', '一件代发包邮'].includes(item))
         .map((item) => (Object.prototype.hasOwnProperty.call(labels, item) ? labels[item]! : item)),
     ),
   ]

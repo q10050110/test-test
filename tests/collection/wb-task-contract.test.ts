@@ -87,6 +87,7 @@ const hook = registerHooks({
       '../../utils/index.js': 'utils',
       '../../store/index.js': 'store',
       '../../log/business.js': 'log',
+      '../../utils/system.js': 'system',
     }
     return names[specifier]
       ? { url: `wb-logistics:${names[specifier]}`, shortCircuit: true }
@@ -100,6 +101,7 @@ const hook = registerHooks({
         'export const compressData = () => { throw Error("WB must not compress"); }; export const getRate = async () => ({}); export const currencyConversion = value => value; export const getShopCurCode = () => "₽";',
       store: 'export const operationStore = globalThis.__wbContractStore;',
       log: 'export default { info() {}, error() {} };',
+      system: 'export const SysTemUtils = {};',
     }
     const source = sources[url.replace('wb-logistics:', '')]
     return source ? { format: 'module', shortCircuit: true, source } : next(url, context)
@@ -107,7 +109,43 @@ const hook = registerHooks({
 })
 const { getLogisticsList, getShopList, getConfigList, autoSaveData, autoUpGoods } =
   await import('../../electron/services/collection/interface.services.js')
+const { DataProcessService } = await import('../../electron/services/collection/data-filter.services.js')
 hook.deregister()
+
+test('filter2 response flows through detail enrichment and save with SPU and per-SKU pricing preserved', async () => {
+  const raw = (id: string) => ({ goods_id: id, nm_id: Number(id), imt_id: 900, subject_id: 10, subject_root_id: 1,
+    name: 'title', options: [{ name: 'weight', value: 0.75, charc_type: 4 }], weight: 0.75,
+    dimensions: { length: 42, width: 32, height: 3 }, images: ['main.webp'],
+    sizes_table: [{ wbSize: '', techSize: '0', price: '618 ₽' }] })
+  const native = { id: '123', spuId: '900', platform: 'WB', name: 'title', image: 'main.webp',
+    formData: { collect_type: 'WB', imt_id: '900', goods_arr: [raw('123'), raw('456')] } }
+  const original = structuredClone(native)
+  let submitted: any
+  request = async config => {
+    if (config.url.endsWith('goodsFilter2')) return { data: [{ ...config.data.reqDatas[0], resMoney: 50.12, myProfit: 16.52, commissionMatched: false,
+      skus: [{ ...raw('456'), resMoney: 60.25, myProfit: 25, myActualProfitPercent: 41.49, fbsPrice: 0 },
+        { ...raw('123'), resMoney: 50.12, myProfit: 16.52, myActualProfitPercent: 32.96, fbsPrice: 0, calcError: null, isBad: true }],
+    }] }
+    if (config.url.endsWith('translateText')) return { data: '中文名' }
+    if (config.url.endsWith('getAttrBySubjectID')) return { code: 0, data: [] }
+    submitted = JSON.parse(JSON.stringify(config.data))
+    return { code: 0, data: { newCount: 1 } }
+  }
+  const enriched = await new DataProcessService('WB').getDetailData({ taskId: 'wb', reqDatas: [native] })
+  await autoSaveData({ taskId: 'wb', datas: enriched })
+  const saved = submitted.datas[0]
+  assert.equal(saved.resMoney, 50.12)
+  assert.equal(saved.myProfit, 16.52)
+  assert.equal(saved.commissionMatched, false)
+  assert.equal(saved.chineseName, '中文名')
+  assert.deepEqual(saved.skus.map((sku: any) => [sku.goods_id, sku.resMoney, sku.myProfit]), [['123', 50.12, 16.52], ['456', 60.25, 25]])
+  assert.equal(saved.skus[0].calcError, null)
+  assert.equal(saved.skus[0].isBad, true)
+  assert.equal(saved.skus[0].fbsPrice, 0)
+  assert.deepEqual(saved.skus[0].options, original.formData.goods_arr[0]!.options)
+  assert.deepEqual(saved.origin_data.skus.map((sku: any) => sku.resMoney), [50.12, 60.25])
+  assert.deepEqual(native, original)
+})
 
 test('WB saved records map ERP display fields and packaging units without changing native SPU data', () => {
   const formData = encodeWbFormData({

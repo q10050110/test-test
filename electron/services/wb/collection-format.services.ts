@@ -68,8 +68,12 @@ export function formatWbCollection(
     }
   }
   const skus = source.map((sku, index) => {
+    // 只移走按采集格式拆分/上移的字段；保留 filter2 返回的全部业务计算字段，
+    // 以及 options/dimensions 等原始上架信息，避免固定字段列表丢失逐 SKU 售价和利润。
+    const { images: _images, name: _name, description: _description, ...fields } = sku
     const images = Array.isArray(sku.images) ? sku.images : []
     const result: Record<string, any> = {
+      ...fields,
       ...mapped[index],
       primary_image: images[0],
       images: images.slice(1),

@@ -18,7 +18,9 @@ WB 窗口在首次导航之前配置 User-Agent：保留当前内置 Chromium �
 
 列表卡片中的 `id` 是 SKU ID。客户端先读取 `card.json`，以 `imt_id` 识别 SPU，递归展开 `colors`（去重并排除其他 SPU），再按每批最多 1000 个 ID 调用 WB 原生批量详情。只有有价格且有库存的尺寸进入 SKU 明细；缺失详情的 SKU 写入 `missing_sku_ids`。任务发现数、处理中数、保存目标均按 SPU 计数，不能按颜色或 SKU 数量增加。同一个 SPU 在不同分页以不同 SKU 出现时也只交付一次。
 
-公共 `basket-xx.wbcontent.net` 的 `card.json` 使用 WB Session 的 `fetch`（Chromium 网络栈）读取，设置 `credentials: 'omit'`，与插件不附带跨域 Cookie 的请求保持一致；不依赖隐藏首页，也不经过原站页面的 fetch 包装器。404 保留商品卡片备用路径逻辑；HTTP 错误或无效内容明确报出接口地址，不触发站内会话刷新。网络失败和超时记录请求地址及可取得的底层错误，支持取消及最后一个任务释放时中止。
+公共 `basket-xx.wbcontent.net` 的 `card.json` 使用 WB Session 的 `fetch`（Chromium 网络栈）读取，设置 `credentials: 'omit'`，与插件不附带跨域 Cookie 的请求保持一致；不依赖隐藏首页，也不经过原站页面的 fetch 包装器。404 作为缺失商品卡片处理；HTTP 错误或无效内容明确报出接口地址，不触发站内会话刷新。网络失败和超时记录请求地址及可取得的底层错误，支持取消及最后一个任务释放时中止。
+
+`card.json` 只按商品 SKU ID 计算篮子分片并拼接为 `https://basket-xx.wbcontent.net/vol.../part.../{sku}/info/ru/card.json`，不从商品链接或列表图片地址推导。相同 SKU 的卡片请求地址固定；请求窗口不再对内部生成的地址做额外的域名白名单校验。
 
 WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Cookie，附带同一页面的 `wbx__sessionID` 作为 `Deviceid`。相同 Session 的任务共用请求窗口和刷新门闩。站内接口出现 401/403/429、200 HTML 或缺少有效 `products` 时，暂停新请求、共用一次会话刷新，并逐一重放原始请求一次。刷新最多等待 60 秒；仍然失败时任务明确报错，不把风控响应当空列表。408、5xx 和网络异常最多重试两次，使用递增等待且支持取消。
 
@@ -50,7 +52,7 @@ WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Co
 | 字段 | 约定 |
 | --- | --- |
 | `platform` | 固定 `WB` |
-| `targetUrl` | 只检查是否以 `https://www.wildberries.ru/` 开头，不额外限制路径、页面类型或商品详情页 |
+| `targetUrl` | HTTPS 链接的域名为 `www.wildberries.ru` 即可，不限制路径、页面类型或搜索参数，兼容中文及编码搜索词 |
 | `targetCount` | 空或 0 表示不限，正整数表示实际新增保存的 SPU 目标数 |
 | `isUseCategorySelect`, `aiSelectType`, `expendType` | 分别固定为 `1`, `1`, `false`；不走 OZON 热销分类、AI 与跟卖扩展流程 |
 | `basePriceType` | 利润率区间固定传 `profitRange`；切换预设利润率时清空为 `null` |
@@ -59,7 +61,7 @@ WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Co
 | `myProfitPercent` | `preset` 模式预设利润率，单位 %；与其他费用之和需小于 100 |
 | `internalExpress`, `rubExpressPrice`, `elsePercent` | WB 物流的 `_id`、国内运费（人民币）、其他费用比例（%） |
 | `sourceType` | 字符串 `0` 综合、`1` 价格最低、`2` 销量最高 |
-| `sourceService` | 多选字符串数组：`dropshipping` 一件代发、`freeShippingDropshipping` 1件代发包邮、`freeShipping` 包邮、`freeReturn` 退货包运费；实际点击 1688 搜索页对应筛选条件，等待页面结果更新后读取商品 |
+| `sourceService` | 多选字符串数组：`dropshipping` 一件代发、`freeShipping` 包邮、`freeReturn` 退货包运费；实际点击 1688 搜索页对应筛选条件，等待页面结果更新后读取商品。已移除 1件代发包邮，旧任务中的该项会在回填、提交及运行时剔除 |
 | `salePriceMin/Max` | 价格范围，卢布 |
 | `brandType` | `0` 有品牌、`1` 无品牌、`2` 不限 |
 | `ratingMin/Max`, `numberOfCommentsMin/Max` | 评分 0～5、评论数量 |
@@ -73,7 +75,7 @@ WB 按原型显示内测免费，客户端不执行 OZON 会员与日选品额�
 
 OZON 与 WB 共用商品定价和 1688 货源表单：筛选利润率使用 `basePriceType:'profitRange'/profitMin/profitMax`，预设利润率使用 `myProfitPercent`；两种模式互切时清空无效字段。旧任务的 `targetProfitPercent/targetProfitPercentMax` 可回填为新字段，预设利润率 0 正常保留。创建和编辑均不再提交 `upMode/rejustType/rejustValue`，页面移除新旧版本、定价基准及调整值控件。
 
-两平台统一将 `sourceService` 传给 1688 图搜窗口。在用户提供的 DOM 中，通过 `[class*="bottomFilterOption"]` 容器的 `textContent` 精确匹配服务名称，点击整项控件；识别已有勾选状态，已选项不重复切换，同时清除四项中任务未勾选的遗留条件。逐项确认状态和结果就绪后，再执行所选综合/价格/销量排序，最后读取首个非广告商品。商品卡片不需要展示服务文字，不再根据卡片中的服务字样过滤。找不到勾选控件、点击未生效、条件互相取消或筛选结果为空时明确失败；取消任务时回收窗口、计时器和监听器。OZON 详情处理完成后也校验实际利润率区间；设有限制而缺少有效利润率时不保存。
+两平台统一将 `sourceService` 传给 1688 图搜窗口。先应用所选综合/价格/销量优先方式并等待结果，再在用户提供的 DOM 中，通过 `[class*="bottomFilterOption"]` 容器的 `textContent` 精确匹配服务名称，点击整项控件；识别已有勾选状态，已选项不重复切换，同时清除三项中任务未勾选的遗留条件。逐项确认全部服务状态和结果就绪后读取首个非广告商品，之后不再点击排序，避免排序刷新重置服务勾选。优先方式与服务条件同时生效。商品卡片不需要展示服务文字，不再根据卡片中的服务字样过滤。找不到勾选控件、点击未生效、条件互相取消或筛选结果为空时明确失败；取消任务时回收窗口、计时器和监听器。OZON 详情处理完成后也校验实际利润率区间；设有限制而缺少有效利润率时不保存。
 
 WB 国际物流使用 `POST /api/other/pricer/getWbLogistics`，解析服务端 `{code:0,data:[{_id,name,...}],message}`，下拉显示 `name`、值为 `_id`。OZON 继续使用 `/api/auto/other/getLogisticsSimple`。切换平台立即清空物流选项并重新加载，过期响应不能覆盖当前平台选项；主进程沿用既有物流 IPC 的 `code:400` 成功约定。
 
@@ -81,7 +83,7 @@ WB 国际物流使用 `POST /api/other/pricer/getWbLogistics`，解析服务端 
 
 ## 筛选与保存
 
-两平台详情处理统一调用 `POST /api/auto/filterGoods/goodsFilter2`，不再按 `upMode` 分支，请求示例：
+OZON 预设利润率调用 `POST /api/auto/filterGoods/goodsFilter`，筛选利润率调用 `POST /api/auto/filterGoods/goodsFilter2`；WB 两种模式均调用 `goodsFilter2`，不按 `upMode` 分支。定价模式仅用于客户端选路，请求顶层仍为 `taskId/reqDatas`。WB 请求示例：
 
 ```json
 {
@@ -99,13 +101,14 @@ WB 国际物流使用 `POST /api/other/pricer/getWbLogistics`，解析服务端 
     "skuCount": 2,
     "missingSkuCount": 0,
     "formData": {"collect_type":"WB","imt_id":"90001","goods_arr":[]},
+    "skus": [],
     "1688link": "https://detail.1688.com/offer/12345678.html",
     "sourcePrice": 12.5
   }]
 }
 ```
 
-服务端根据 `taskId` 对应的任务平台分派 WB 的商品详情、佣金、物流与定价逻辑，不能将 WB 商品 ID 送到 OZON。详情请求只提交 `taskId/reqDatas`，任务持久化字段是定价与条件的依据。返回格式沿用 `{code:0,data:[商品],message:''}`；被过滤返回空数组，真实错误返回非零 code。
+服务端根据 `taskId` 对应的任务平台分派 WB 的商品详情、佣金、物流与定价逻辑，不能将 WB 商品 ID 送到 OZON。详情请求顶层为 `taskId/reqDatas`；WB 为每个商品补充 `reqDatas[i].skus = reqDatas[i].formData.goods_arr`，直接传原始 SKU 数组，包含 `options/dimensions/sizes_table` 等完整字段，不压缩、不按 SPU 展平合并。示例中的空数组仅为结构占位。旧本地压缩明细读取后也以数组传入 `skus`；缺少有效 `goods_arr` 时在请求前明确失败。OZON 入参不增加此字段。任务持久化字段是定价与条件的依据。返回格式沿用 `{code:0,data:[商品],message:''}`；被过滤返回空数组，真实错误返回非零 code。
 
 客户端已从 WB 取得 SPU/SKU 明细和包装信息。返回商品须保留 `id/spuId/formData`（此处为未压缩的原始 SPU 对象），补齐 `myActualProfitPercent`（%）和 `resMoney`（沿用现有人民币售价换算输入）。中文名保存在 `nameZh`。客户端校验包装及利润率范围；有条件而缺少对应数值时不保存。未设置的字段不参与筛选。
 
@@ -127,6 +130,8 @@ WB 国际物流使用 `POST /api/other/pricer/getWbLogistics`，解析服务端 
 
 保存时调用 `POST /api/goods/batchUpGoods/wb/getAttrBySubjectID`，请求 `{subjectID: 当前SKU.subject_id}`。按照类目字典将 `options` 的属性名称转换为 `charcID`：相同属性放入保存记录的 `formData` 公共属性对象，差异属性放入各条 `skus`；非首个 SKU 独有的属性也保留。数值属性为 number，文本属性按分号分成数组。公共标题、描述及相同包装尺寸上移至 `formData`，不同值留在各 SKU。`skus` 包含 `primary_image/images/goods_id/nmID/sizes_table/video?/weight/origin_price/create_sku_id`，直接传数组。
 
+`goodsFilter2` 返回的 SPU 外层业务字段通过合并原样进入保存请求。逐 SKU 结果先按 `goods_id/nm_id/nmID/id` 匹配原始 `formData.goods_arr` 后合并，不按数组下标匹配，也不将 SPU 的代表售价复制给其他 SKU。保存封装保留 SKU 的全部业务字段，包括 `resMoney/estimateMoney/estimateMoneyRub/myProfit/myActualProfitPercent/logisticsMoney/fbsPrice/fbsPercent`、成本/汇率、`calcError/commissionMatched/commissionError/isBad` 及后续新增字段；`0/null/false` 不被清空。原始 `options/dimensions` 也保留在各条 `skus` 中，`origin_data.skus` 同步记录独立快照。只拆分图片字段及上移公共标题/描述，不再用固定 SKU 字段列表丢弃计算结果。接口未返回某 SKU 的计算值时不编造，出现未采集或重复的 SKU ID 时明确失败。
+
 合并之前的选品数据后，每条保存记录包含 `images/goods_source_url/goods_source_remark/goods_purchase_cost/goods_id/skus/collect_type/collect_url/name/formData/origin_data/des/up_price/spb_site`，对应用户提供的采集记录示例。`origin_data` 是独立深拷贝的 `{skus,name,formData,des}`，不会被后续修改污染。主记录没有公共标题时 `name` 为 null，ERP 的 `nameLabel/chineseName` 仍保留代表商品名称。服务端生成的 `_id/user_id/create_time/update_time/expire_time` 不由客户端仿造。
 
 完整保存请求示例见 [wb-save-data.example.json](./wb-save-data.example.json)。`formData`、`skus`、`origin_data` 均为普通对象/数组，不传压缩串和 `compressSkus`。转换仅生成网络请求副本；本地筛选、结果缓存及自动上架对象继续使用原始 WB 数据和 cm/kg，避免重复换算。筛选接口返回空元数据时保留采集值，原始 SPU 标识及包装信息也不被通用筛选返回值覆盖。货源、售价、利润、佣金、物流费用等服务端计算字段原样保留，0 保持为 0，缺失值不伪造为 0。既有 OZON 记录不经过该转换。
@@ -147,6 +152,10 @@ WB 批量上架适配现有 `POST /api/goods/batchUpGoods/wb/batchWBCreateGoods`
 
 ## 验证与限制
 
+WB 滚动仍可推进时不会因为连续十次没有新 SPU 而结束；触底后解析到新卡片会重置连续触底次数。
+
+WB 商品卡片请求失败（例如 `net::ERR_QUIC_PROTOCOL_ERROR`）记录单品失败并跳过，其他商品继续采集、筛选和保存。颜色 SKU 请求失败时保留同 SPU 的成功 SKU，并在 `missing_sku_ids` 中记录缺失项。批量 SKU 详情请求失败后逐个获取，单个 SPU 数据解析失败也不会中断其余 SPU。取消任务、关闭窗口以及会话风控恢复失败仍会终止任务。
+
 `npm run test:collection` 覆盖 WB URL 校验、金额与评分解析、去重、取消、无 OZON 跟卖请求、货源服务、包装/利润率筛选与生命周期。`npm run type-check` 和 Electron TypeScript 检查验证类型。
 
-WB 页面采集基于列表 DOM 卡片，尚未在真实 WB 登录会话中验证。页面结构变化可能需要调整选择器。无价格或无可用图片的卡片不进入图搜；页面持续无新增或连续触底时按现有规则收尾。页面登录或验证未完成会超时并在任务中报错，不会绕过验证。服务端实现后仍需验证真实类目、店铺、搜索分页、筛选定价、记录保存、自动上架及多平台并行运行。
+WB 页面采集基于列表 DOM 卡片，尚未在真实 WB 登录会话中验证。页面结构变化可能需要调整选择器。无价格或无可用图片的卡片不进入图搜；连续三次触底且没有新列表卡片时收尾，停止原因并不表示已经按网站总数核验店铺全量商品。页面登录或验证未完成会超时并在任务中报错，不会绕过验证。服务端实现后仍需验证真实类目、店铺、搜索分页、筛选定价、记录保存、自动上架及多平台并行运行。

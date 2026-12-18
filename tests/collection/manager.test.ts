@@ -134,10 +134,10 @@ test('WB manager forwards task fields and keeps the platform when backend return
   await manager.stopAllTasks()
 })
 
-test('WB manager rejects URLs without the required prefix before contacting backend', async () => {
+test('WB manager rejects other domains before contacting backend', async () => {
   const { manager } = setup()
   request = async () => { throw new Error('must not contact backend') }
-  await assert.rejects(manager.addTask({ platform: 'WB', targetUrl: 'https://www.ozon.ru' }), /https:\/\/www\.wildberries\.ru\//)
+  await assert.rejects(manager.addTask({ platform: 'WB', targetUrl: 'https://www.ozon.ru' }), /www\.wildberries\.ru.*HTTPS/)
 })
 
 test('task create and edit submit the WB profit-range contract, preserving zero and removing obsolete fields', async () => {
