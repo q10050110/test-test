@@ -76,8 +76,8 @@ export const accountIpc = (win: BrowserWindow) => {
     return await getVipPayResult(data.mchOrderNo)
   })
 
-  ipcMain.handle('get-today-data-count', async (event, data: any) => {
-    return await getTodayDataCount()
+  ipcMain.handle('get-today-data-count', async (event, data: 'OZON' | 'WB') => {
+    return await getTodayDataCount(data)
   })
 
   ipcMain.handle('get-recommend-category', async (event, data: any) => {

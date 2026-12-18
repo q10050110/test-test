@@ -15,7 +15,7 @@ import type {
 } from '@/types/selectGoods'
 import feedback from '@/utils/feedback'
 import PricingSourceFields from './pricingSourceFields.vue'
-import { pricingForForm, pricingPayload } from '../../../../electron/services/collection/pricing-settings'
+import { pricingForDialog, pricingPayload } from '../../../../electron/services/collection/pricing-settings'
 import { taskSourceServices } from '../../../../electron/services/collection/source-settings'
 import { getShopCurCode } from '@/enums/index'
 import { useUserStore } from '@/stores'
@@ -49,7 +49,9 @@ const initData = ref<Task>({
   elsePercent: undefined,
   sourceType: '0',
   sourceService: [],
-  pricingMode: 'filter',
+  pricingMode: 'price',
+  basePriceType: 'originSale',
+  rejustType: 'fixed',
   profitMin: undefined,
   profitMax: undefined,
   targetCount: undefined,
@@ -194,7 +196,7 @@ const rules: Record<string, Rule[]> = {
 }
 
 const openDialog = () => {
-  formData.value = { ...formData.value, ...pricingForForm(formData.value), sourceType: String(formData.value.sourceType ?? '0'), sourceService: taskSourceServices(formData.value) }
+  formData.value = { ...formData.value, ...pricingForDialog(formData.value), sourceType: String(formData.value.sourceType ?? '0'), sourceService: taskSourceServices(formData.value) }
   open.value = true
 }
 
@@ -443,8 +445,6 @@ const saveHandle = async (type: 'save' | 'execute') => {
     if (!formData.value.client_id && !formData.value.upDataConfigId)
       return feedback.error('您当前已开启自动上架，请完善上架配置信息')
   }
-  if (formData.value.pricingMode === 'filter' && formData.value.profitMin != null && formData.value.profitMax != null && formData.value.profitMin > formData.value.profitMax)
-    return feedback.error('利润率最小值不能超过最大值')
   if (formData.value.pricingMode === 'preset' && formData.value.myProfitPercent == null)
     return feedback.error('请填写预设利润率')
 
@@ -474,8 +474,9 @@ const saveHandle = async (type: 'save' | 'execute') => {
       >('get-today-balance', {})
       if (!countData?.remain_day_pick_count) return feedback.error('选品额度已达上限，任务无法执行')
     }
-    const data = JSON.parse(JSON.stringify({ ...formData.value, ...pricingPayload(formData.value),
-      upMode: undefined, rejustType: undefined, rejustValue: undefined, targetProfitPercent: undefined, targetProfitPercentMax: undefined }))
+    const data = JSON.parse(JSON.stringify({ ...formData.value,
+      upMode: undefined, rejustType: undefined, rejustValue: undefined, targetProfitPercent: undefined, targetProfitPercentMax: undefined,
+      ...pricingPayload(formData.value) }))
     const { code, message } =
       type === 'execute'
         ? await window.electronAPI.invoke<any>('collection-create-and-start', { data, type })
@@ -583,7 +584,7 @@ defineExpose({
               <a-row :gutter="[16, 16]" class="mb-15">
                 <a-col :span="12">
                   <a-form-item required label="任务名称" name="taskName">
-                    <a-input placeholder="请输入任务名称" v-model:value="formData.taskName" />
+                    <a-input placeholder="请输入任务名称" v-model:value="formData.taskName" :maxlength="40" show-count />
                   </a-form-item>
                 </a-col>
                 <a-col :span="12">

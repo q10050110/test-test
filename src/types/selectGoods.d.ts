@@ -16,7 +16,8 @@ export type CollectionPhase =
 
 export type Task = {
   platform?: 'OZON' | 'WB'
-  pricingMode?: 'filter' | 'preset'
+  /** price 按售价调整，preset 按利润率定价；filter 仅兼容历史筛选任务。 */
+  pricingMode?: 'price' | 'filter' | 'preset'
   targetProfitPercentMax?: number
   profitMin?: number
   profitMax?: number

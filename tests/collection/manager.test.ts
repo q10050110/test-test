@@ -59,14 +59,20 @@ let save: (id: string, result: CollectionResult) => Promise<any> = async (
   { upGoodsList, ...meta },
 ) => meta
 let request: (config: any) => Promise<any> = async () => ({ data: {} })
+let storedSummary: (id: string) => Promise<any> = async () => undefined
 class FakeResultStore {
-  save(id: string, result: CollectionResult) {
-    return save(id, result)
+  private rows = new Map<string, any[]>()
+  async save(id: string, result: CollectionResult) {
+    const summary = await save(id, result)
+    this.rows.set(id, result.upGoodsList)
+    return summary
   }
-  async summary() {
-    return undefined
+  async summary(id: string) {
+    return storedSummary(id)
   }
-  async remove() {}
+  async goods(id: string) { return this.rows.get(id) ?? [] }
+  async remove(id: string) { this.rows.delete(id) }
+  clear() { this.rows.clear() }
 }
 ;(globalThis as any).__managerMocks = {
   Collection: FakeCollection,
@@ -113,6 +119,7 @@ hook.deregister()
 function setup(concurrency = 1) {
   save = async (_id, { upGoodsList, ...meta }) => meta
   request = async () => ({ data: {} })
+  storedSummary = async () => undefined
   const manager: any = Reflect.construct(TaskManager, [])
   manager.setMaxConcurrentTasks(concurrency)
   const add = (id: string) => {
@@ -207,6 +214,32 @@ test('OZON pricing create/edit clears old version fields and persists source-ser
     assert.equal(calls[1].data.myProfitPercent, 0)
     for (const call of calls) {
       for (const key of ['upMode', 'rejustType', 'rejustValue']) assert.equal(key in call.data, false)
+    }
+  } finally { await manager.stopAllTasks() }
+})
+
+test('sale-price task creation and editing persist signed adjustments and enforce the platform price base', async () => {
+  const { manager } = setup()
+  const calls: any[] = []
+  request = async config => { calls.push(config); return { data: { taskId: 'sale-pricing' } } }
+  try {
+    for (const platform of ['OZON', 'WB']) {
+      const task = { platform, taskName: 'sale', targetUrl: 'https://www.wildberries.ru/', pricingMode: 'price',
+        basePriceType: 'followMin', rejustType: 'precent', rejustValue: -10, upMode: 2,
+        myProfitPercent: 30, profitMin: 10, profitMax: 20 }
+      await manager.addTask(task)
+      await manager.addTask({ ...task, _id: 'sale-pricing', rejustType: 'fixed', rejustValue: undefined })
+      for (const [index, call] of calls.slice(-2).entries()) {
+        assert.match(call.url, index ? /editTask$/ : /createTask$/)
+        assert.equal(call.data.pricingMode, 'price')
+        assert.equal(call.data.basePriceType, platform === 'WB' ? 'originSale' : 'followMin')
+        assert.equal(call.data.rejustType, index ? 'fixed' : 'precent')
+        assert.equal(call.data.rejustValue, index ? 0 : -10)
+        assert.equal(call.data.myProfitPercent, null)
+        assert.equal(call.data.profitMin, null)
+        assert.equal(call.data.profitMax, null)
+        assert.equal('upMode' in call.data, false)
+      }
     }
   } finally { await manager.stopAllTasks() }
 })
@@ -420,8 +453,154 @@ test('task list preserves stopping while remote status and result persistence la
   disk.resolve()
   const ended = await cancelling
   assert.equal(ended.taskStatus, 'cancelled')
+  request = async () => ({ data: { list: [{ _id: 'a', taskStatus: 'cancelled' }], total: 1 } })
   const refreshed = await manager.getAllTasks({ pageNo: 1, pageSize: 10 })
   assert.equal(refreshed.list[0].taskStatus, 'cancelled')
   assert.equal(refreshed.list[0].phase, 'cancelled')
   assert.equal(task.cancelled, 1)
+})
+
+test('task lists use only current-run memory for counts and upload metadata, without reading disk', async () => {
+  for (const storage of ['memory', 'none']) {
+    const { manager, add } = setup()
+    add('a')
+    const stale = { status: 'cancelled', progress: { current: 0, total: 90, totalCount: 80 }, filePath: 'old.xlsx', autoResult: 'success', hasUpLimit: false }
+    if (storage === 'memory') manager.filePathList.set('a', stale)
+    storedSummary = async () => { assert.fail('任务列表不能恢复磁盘结果') }
+    request = async config => {
+      assert.equal(config.data.taskStatus, 'completed')
+      assert.equal(config.data.pageNo, 2)
+      return { data: { list: [{ _id: 'a', taskName: 'server-name', taskStatus: 'completed', progress: { current: 0, total: 2, totalCount: 1 } }], total: 11 } }
+    }
+    const result = await manager.getAllTasks({ pageNo: 2, pageSize: 10, taskStatus: 'completed' })
+    assert.equal(result.total, 11)
+    assert.equal(result.list[0].taskStatus, 'completed')
+    assert.equal(result.list[0].phase, 'completed')
+    assert.equal(result.list[0].taskName, 'server-name')
+    assert.equal(result.list[0].progress.totalCount, storage === 'memory' ? 80 : 1)
+    assert.equal(result.list[0].autoResult, storage === 'memory' ? 'success' : undefined)
+    assert.equal(result.list[0].tableFilePath, storage === 'memory' ? 'old.xlsx' : undefined)
+    assert.equal(result.list[0].hasUpLimit, storage === 'memory' ? false : undefined)
+  }
+})
+
+test('WB also restores cached counts and keeps server fields when absent from the local result', async () => {
+  const { manager } = setup()
+  manager.filePathList.set('a', { status: 'completed', progress: { current: 0, total: 7, totalCount: 3 }, filePath: 'result.xlsx' })
+  storedSummary = async () => { assert.fail('任务列表不能读取本地历史结果') }
+  request = async () => ({ data: { list: [{ _id: 'a', platform: 'WB', taskName: 'a', taskStatus: 'completed',
+    progress: { current: 0, total: 11, totalCount: 9 }, autoResult: 'server-result' }], total: 1 } })
+  const result = await manager.getAllTasks({ pageNo: 1, pageSize: 10, taskStatus: 'completed', platform: 'WB' })
+  assert.equal(result.list[0].taskStatus, 'completed')
+  assert.equal(result.list[0].progress.totalCount, 3)
+  assert.equal(result.list[0].tableFilePath, 'result.xlsx')
+  assert.equal(result.list[0].autoResult, 'server-result')
+})
+
+test('unexecuted tasks cannot display old counts or listing badges', async () => {
+  for (const platform of ['OZON', 'WB']) {
+  const { manager } = setup()
+  manager.filePathList.set('a', { status: 'completed', progress: { current: 0, total: 100, totalCount: 80 }, autoResult: 'success', filePath: 'old.xlsx' })
+  storedSummary = async () => { assert.fail('任务列表不能读取本地历史结果') }
+  request = async () => ({ data: { list: [{ _id: 'a', platform, taskName: 'a', taskStatus: 'noExecuted', autoResult: 'success', progress: { current: 0, total: 24, totalCount: 10 } }], total: 1 } })
+  const result = await manager.getAllTasks({ pageNo: 1, pageSize: 10, taskStatus: 'noExecuted', platform })
+  assert.equal(result.list[0].taskStatus, 'noExecuted')
+  assert.deepEqual(result.list[0].progress, { current: 0, total: 0, totalCount: 0 })
+  assert.equal(result.list[0].autoResult, undefined)
+  assert.equal(result.list[0].tableFilePath, undefined)
+  }
+})
+
+test('manual listing updates only the current-run upload cache and a new instance cannot recover it', async () => {
+  const { manager, add } = setup()
+  const task = add('a')
+  await manager.startTaskById('a')
+  const finished = manager.executions.get('a')
+  task.complete()
+  await finished
+  assert.equal(await manager.upGoods({ _id: 'a' }), 'success')
+  assert.equal(manager.filePathList.get('a').autoResult, 'success')
+  const restarted = setup().manager
+  await assert.rejects(restarted.upGoods({ _id: 'a' }), /本次运行没有/)
+  await manager.stopAllTasks()
+  assert.equal(manager.filePathList.size, 0)
+  await assert.rejects(manager.upGoods({ _id: 'a' }), /本次运行没有/)
+})
+
+test('task lists keep server counts without local results and clear old counts for pending tasks', async () => {
+  const { manager } = setup()
+  manager.filePathList.set('pending', { status: 'completed', progress: { current: 0, total: 100, totalCount: 80 } })
+  request = async () => ({ data: { list: [
+    { _id: 'remote', taskName: 'remote', taskStatus: 'completed', progress: { current: 0, total: 11, totalCount: 9 }, autoResult: 'server-result' },
+    { _id: 'pending', taskName: 'pending', taskStatus: 'pending' },
+  ], total: 2 } })
+  const result = await manager.getAllTasks({ pageNo: 1, pageSize: 10 })
+  assert.deepEqual(result.list[0].progress, { current: 0, total: 11, totalCount: 9 })
+  assert.equal(result.list[0].autoResult, 'server-result')
+  assert.deepEqual(result.list[1].progress, { current: 0, total: 0, totalCount: 0 })
+  assert.equal(result.list[1].taskStatus, 'pending')
+})
+
+test('live and pending task states merge before status filtering, total count and pagination on both platforms', async () => {
+  for (const platform of ['OZON', 'WB']) {
+    const { manager, add } = setup()
+    const running = add('a'), pending = add('b')
+    Object.assign(running.info, { platform, taskStatus: 'running', phase: 'collecting' })
+    Object.assign(pending.info, { platform, taskStatus: 'pending' })
+    Object.assign(add('c').info, { platform })
+    manager.activeTasks.add('a')
+    manager.taskQueue.push('b')
+    const rows = [
+      { _id: 'a', taskStatus: 'completed' }, { _id: 'b', taskStatus: 'noExecuted' },
+      { _id: 'c', taskStatus: 'completed' }, { _id: 'd', taskStatus: 'completed' },
+      { _id: 'e', taskStatus: 'failed' },
+    ].map(row => ({ ...row, platform, taskName: 'alpha' }))
+    request = async config => {
+      assert.equal(config.data.taskStatus, undefined)
+      assert.equal(config.data.taskName, 'alpha')
+      assert.equal(config.data.platform, platform)
+      const offset = (config.data.pageNo - 1) * 2
+      return { data: { list: structuredClone(rows.slice(offset, offset + 2)), total: rows.length } }
+    }
+    for (const [status, expected] of [['running', ['a']], ['pending', ['b']], ['completed', ['c', 'd']], ['failed', ['e']]] as const) {
+      for (let page = 1; page <= expected.length; page++) {
+        const result = await manager.getAllTasks({ platform, taskName: 'alpha', taskStatus: status, pageNo: page, pageSize: 1 })
+        assert.equal(result.total, expected.length)
+        assert.deepEqual(result.list.map((row: Task) => row._id), [expected[page - 1]])
+        assert.ok(result.list.every((row: Task) => row.taskStatus === status))
+      }
+    }
+  }
+})
+
+test('a task starting during a filtered request is included using the unfiltered candidate list', async () => {
+  const { manager, add } = setup()
+  const task = add('a')
+  let calls = 0
+  request = async config => {
+    if (!calls++) {
+      assert.equal(config.data.taskStatus, 'running')
+      task.info.taskStatus = 'running'
+      manager.activeTasks.add('a')
+      return { data: { list: [], total: 0 } }
+    }
+    assert.equal(config.data.taskStatus, undefined)
+    return { data: { list: [{ _id: 'a', taskStatus: 'completed' }], total: 1 } }
+  }
+  const result = await manager.getAllTasks({ pageNo: 1, pageSize: 10, taskStatus: 'running' })
+  assert.equal(result.total, 1)
+  assert.equal(result.list[0].taskStatus, 'running')
+})
+
+test('another platform active task does not change the server pagination and status query', async () => {
+  const { manager, add } = setup()
+  add('a').info.platform = 'WB'
+  manager.activeTasks.add('a')
+  request = async config => {
+    assert.equal(config.data.taskStatus, 'failed')
+    assert.equal(config.data.pageNo, 3)
+    assert.equal(config.data.pageSize, 10)
+    return { data: { list: [], total: 0 } }
+  }
+  await manager.getAllTasks({ pageNo: 3, pageSize: 10, taskStatus: 'failed', platform: 'OZON' })
 })

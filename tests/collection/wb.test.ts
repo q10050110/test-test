@@ -170,6 +170,22 @@ test('WB reads page-filtered results without requiring service words on cards', 
   parse.destroy()
 })
 
+test('WB profit selection matches the listing SKU by ID instead of sibling or aggregate profit', () => {
+  const task = { pricingMode: 'filter', profitMin: 10, profitMax: 20 } as Task
+  const row = { id: '123', myActualProfitPercent: 15, skus: [
+    { goods_id: '456', myActualProfitPercent: 15 },
+    { goods_id: '123', myActualProfitPercent: 30 },
+  ] }
+  assert.equal(filterWbGoods([row], task, false).length, 1)
+  assert.equal(filterWbGoods([row], task, true).length, 0)
+  for (const key of ['goods_id', 'nm_id', 'nmID', 'id']) {
+    const passed = { ...row, myActualProfitPercent: 99, skus: [{ [key]: 123, myActualProfitPercent: 10 }, { goods_id: '456', myActualProfitPercent: 99 }] }
+    assert.equal(filterWbGoods([passed], task, true)[0], passed)
+  }
+  assert.equal(filterWbGoods([{ ...row, skus: [row.skus[0]] }], task, true).length, 0)
+  assert.equal(filterWbGoods([{ ...row, skus: [] }], task, true).length, 0)
+})
+
 test('WB skips malformed card URLs and fails source search when no valid offer exists', async () => {
   assert.equal(
     parseWbCards(

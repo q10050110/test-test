@@ -1,11 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
-import { wbPricingForForm, wbPricingPayload } from '../../electron/services/wb/task-settings.js'
+import { wbPricingForForm, wbPricingForDialog, wbPricingPayload } from '../../electron/services/wb/task-settings.js'
 import { filterWbGoods } from '../../electron/services/wb/filter.services.js'
 import { toWbPickRecord } from '../../electron/services/wb/record.services.js'
 import { encodeWbFormData, decodeWbFormData } from '../../electron/services/wb/data.services.js'
 import type { Task } from '../../electron/services/collection/type.js'
+
+test('WB sale pricing always uses the original price, including stale OZON followMin settings', () => {
+  const task = { pricingMode: 'price' as const, basePriceType: 'followMin' as const, rejustType: 'precent' as const, rejustValue: -5 }
+  assert.equal(wbPricingForForm(task).basePriceType, 'originSale')
+  assert.equal(wbPricingForDialog(task).basePriceType, 'originSale')
+  assert.deepEqual(wbPricingPayload(task), {
+    basePriceType: 'originSale', rejustType: 'precent', rejustValue: -5,
+    profitMin: null, profitMax: null, myProfitPercent: null,
+  })
+})
 
 test('WB server profit fields round-trip through editing, preserving zero and one-sided ranges', () => {
   for (const range of [{ profitMin: 0, profitMax: 30 }, { profitMin: 10 }, { profitMax: 20 }, {}]) {
@@ -77,6 +87,7 @@ test('WB collection applies server profitMin and profitMax even without the clie
 let request = async (_config: any): Promise<any> => ({ data: [] })
 let account: { _id: string } | undefined = { _id: 'current-account' }
 ;(globalThis as any).__wbLogisticsRequest = (config: any) => request(config)
+;(globalThis as any).__wbContractCompress = () => { throw Error('WB must not compress') }
 ;(globalThis as any).__wbContractStore = {
   get: (key: string) => (key === 'user' ? account : undefined),
 }
@@ -98,7 +109,7 @@ const hook = registerHooks({
       request:
         'export default globalThis.__wbLogisticsRequest; export const downloadFile = () => {};',
       utils:
-        'export const compressData = () => { throw Error("WB must not compress"); }; export const getRate = async () => ({}); export const currencyConversion = value => value; export const getShopCurCode = () => "₽";',
+        'export const compressData = data => globalThis.__wbContractCompress(data); export const getRate = async () => ({}); export const currencyConversion = value => value; export const getShopCurCode = () => "₽";',
       store: 'export const operationStore = globalThis.__wbContractStore;',
       log: 'export default { info() {}, error() {} };',
       system: 'export const SysTemUtils = {};',
@@ -461,6 +472,97 @@ test('WB immediate listing sends uncompressed raw SKU options and dimensions usi
   assert.deepEqual(submitted.goods[0].sizes_table, sku.sizes_table)
   assert.equal(submitted.warehouseId, 'warehouse')
   assert.equal(submitted.stock, 5)
+  const optionalResult = await autoUpGoods(
+    { platform: 'WB', client_id: 'shop' } as Task,
+    new Map([['900', row]]),
+  )
+  assert.equal(optionalResult, 'success')
+  const optionalPayload = JSON.parse(JSON.stringify(submitted))
+  assert.equal('warehouseId' in optionalPayload, false)
+  assert.equal('warehouse_id' in optionalPayload, false)
+  assert.equal('stock' in optionalPayload, false)
+})
+
+test('WB upload submits one intact SPU per request and keeps per-SKU prices and attributes', async () => {
+  const calls: any[] = []
+  request = async config => {
+    if (config.url.endsWith('getConfig')) return { data: [] }
+    if (config.url.endsWith('getAllShopList')) return { data: { list: [{ platform: 'WB', client_id: 'shop', currency_code: 'RUB' }] } }
+    assert.equal(config.url, '/api/goods/batchUpGoods/wb/batchWBCreateGoods')
+    calls.push(structuredClone(config.data))
+    return { code: 0 }
+  }
+  const row = (spuId: string, count: number) => ({
+    id: spuId, spuId, resMoney: 999, '1688link': `source-${spuId}`,
+    formData: { collect_type: 'WB', imt_id: spuId, goods_arr: Array.from({ length: count }, (_, index) => ({
+      goods_id: `${spuId}-${index}`, imt_id: spuId, resMoney: index + 10,
+      name: `${spuId}-${index}`, options: [{ name: 'color', value: index }],
+      dimensions: { length: 10, width: 20, height: 30 }, sizes_table: [{ wbSize: 'M', techSize: '40' }],
+    })) },
+  })
+  const first = row('900', 101), second = row('901', 2)
+  // 响应顺序不决定 SKU 定价，不得将列表 SKU 的 999 覆盖到所有颜色。
+  const input = new Map<string, any>([['900', { ...first, skus: [{ goods_id: '900-100', resMoney: 15 }] }], ['901', second]])
+  const before = structuredClone(input)
+  assert.equal(await autoUpGoods({ platform: 'WB', client_id: 'shop', warehouse_id: 'warehouse', stock: 5 } as Task, input), 'success')
+  assert.equal(calls.length, 2)
+  for (const [index, submitted] of calls.entries()) {
+    const raw = index ? second : first
+    assert.equal(submitted.total_num, raw.formData.goods_arr.length)
+    assert.equal(submitted.goods.length, raw.formData.goods_arr.length)
+    assert.equal(submitted.is_compress, false)
+    assert.deepEqual([...new Set(submitted.goods.map((sku: any) => sku.imt_id))], [raw.spuId])
+    for (const [skuIndex, sku] of submitted.goods.entries()) {
+      assert.equal(sku.price, index === 0 && skuIndex === 100 ? 15 : skuIndex + 10)
+      assert.equal(sku.goods_source_url, `source-${raw.spuId}`)
+      assert.equal(sku.warehouseId, 'warehouse')
+      assert.equal(sku.stock, 5)
+      assert.deepEqual(sku.options, raw.formData.goods_arr[skuIndex]!.options)
+      assert.deepEqual(sku.sizes_table, raw.formData.goods_arr[skuIndex]!.sizes_table)
+      assert.deepEqual(sku.dimensions, raw.formData.goods_arr[skuIndex]!.dimensions)
+    }
+  }
+  assert.deepEqual(input, before)
+})
+
+test('WB SPU upload stops on failure or cancellation without submitting the next SPU', async () => {
+  for (const cancelled of [false, true]) {
+    const controller = new AbortController()
+    let uploads = 0
+    request = async config => {
+      if (config.url.endsWith('getConfig')) return { data: [] }
+      if (config.url.endsWith('getAllShopList')) return { data: { list: [{ platform: 'WB', client_id: 'shop' }] } }
+      uploads++
+      if (cancelled) controller.abort(new Error('cancel WB upload'))
+      return { code: cancelled ? 0 : 500, message: 'WB listing failed' }
+    }
+    const goods = new Map(['900', '901'].map(spuId => [spuId, { spuId, resMoney: 10,
+      formData: { collect_type: 'WB', imt_id: spuId, goods_arr: [{ goods_id: spuId, imt_id: spuId }] },
+    }]))
+    const operation = autoUpGoods({ platform: 'WB', client_id: 'shop' } as Task, goods, controller.signal)
+    if (cancelled) await assert.rejects(operation, /cancel WB upload/)
+    else assert.equal(await operation, 'WB listing failed')
+    assert.equal(uploads, 1)
+  }
+})
+
+test('OZON upload still compresses batches of 100 without using the WB SPU path', async () => {
+  const calls: any[] = []
+  const previous = (globalThis as any).__wbContractCompress
+  ;(globalThis as any).__wbContractCompress = (goods: any[]) => JSON.stringify(goods)
+  request = async config => {
+    assert.equal(config.url, '/api/goods/batchUpGoods/ozon/batchCreateGoods')
+    calls.push(config.data)
+    return { code: 0 }
+  }
+  try {
+    const input = new Map(Array.from({ length: 201 }, (_, i) => [String(i), { id: String(i), resMoney: i + 1 }]))
+    assert.equal(await autoUpGoods({ platform: 'OZON', client_id: 'ozon-shop', unit: '₽' } as Task, input), 'success')
+    assert.deepEqual(calls.map(call => JSON.parse(call.goods).length), [100, 100, 1])
+    assert.deepEqual(calls.flatMap(call => JSON.parse(call.goods).map((item: any) => item.goods_id)), [...input.keys()])
+    assert.ok(calls.every(call => call.is_compress === true && call.total_num === 201))
+    assert.equal(input.size, 201)
+  } finally { (globalThis as any).__wbContractCompress = previous }
 })
 
 test('WB logistics uses the pricer endpoint and submits _id rather than display name', async () => {

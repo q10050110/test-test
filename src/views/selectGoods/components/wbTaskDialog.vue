@@ -3,7 +3,10 @@ import type { FormInstance } from 'ant-design-vue'
 import { QuestionCircleOutlined, EditOutlined } from '@ant-design/icons-vue'
 import type { Task, ShopList, ConfigList, LogisticsSimpleList } from '@/types/selectGoods'
 import { isWbListUrl } from '../../../../electron/services/collection/platform'
-import { wbPricingForForm, wbPricingPayload } from '../../../../electron/services/wb/task-settings'
+import {
+  wbPricingForDialog,
+  wbPricingPayload,
+} from '../../../../electron/services/wb/task-settings'
 import { taskSourceServices } from '../../../../electron/services/collection/source-settings'
 import feedback from '@/utils/feedback'
 import PricingSourceFields from './pricingSourceFields.vue'
@@ -25,7 +28,9 @@ const defaults = (): Task => ({
   sourceType: '0',
   sourceService: [],
   brandType: '2',
-  pricingMode: 'filter',
+  pricingMode: 'price',
+  basePriceType: 'originSale',
+  rejustType: 'fixed',
   isUseAutoUpGoods: false,
 })
 const formData = ref<Task>(defaults())
@@ -64,7 +69,7 @@ const openDialog = () => {
   formData.value = {
     ...defaults(),
     ...formData.value,
-    ...wbPricingForForm(formData.value),
+    ...wbPricingForDialog(formData.value),
     sourceType: String(formData.value.sourceType ?? '0'),
     sourceService: taskSourceServices(formData.value),
     platform: 'WB',
@@ -109,16 +114,12 @@ const saveHandle = async (execute: boolean) => {
   try {
     await formRef.value?.validate()
   } catch {
+    feedback.error('请完善表单报错项')
     return
   }
   if (!isWbListUrl(formData.value.targetUrl.trim()))
     return feedback.error('请输入 www.wildberries.ru 域名的 HTTPS 链接')
-  for (const range of [
-    ...ranges,
-    ...(formData.value.pricingMode === 'filter'
-      ? [{ label: '利润率', min: 'profitMin', max: 'profitMax' }]
-      : []),
-  ]) {
+  for (const range of ranges) {
     const min = rangeData.value[range.min],
       max = rangeData.value[range.max]
     if (min != null && max != null && min > max)
@@ -132,11 +133,7 @@ const saveHandle = async (execute: boolean) => {
   )
     return feedback.error('利润率与其他费用合计必须小于100%')
   if (formData.value.isUseAutoUpGoods) {
-    if (
-      mode.value &&
-      (!formData.value.client_id || !formData.value.warehouse_id || !formData.value.stock)
-    )
-      return feedback.error('请完善自动上架的店铺、仓库和库存')
+    if (mode.value && !formData.value.client_id) return feedback.error('请选择自动上架店铺')
     if (
       !mode.value &&
       !props.configList.find((item) => item._id === formData.value.upDataConfigId)?.shopData.length
@@ -152,6 +149,11 @@ const saveHandle = async (execute: boolean) => {
       isUseCategorySelect: 1,
       categoryIds: [],
       expendType: false,
+      upMode: undefined,
+      rejustType: undefined,
+      rejustValue: undefined,
+      targetProfitPercent: undefined,
+      targetProfitPercentMax: undefined,
       ...wbPricingPayload(formData.value),
       ...(mode.value
         ? { upDataConfigId: null }
@@ -221,6 +223,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                     <a-input
                       v-model:value="formData.taskName"
                       :maxlength="40"
+                      show-count
                       placeholder="请输入任务名称"
                     />
                   </a-form-item>
@@ -243,10 +246,16 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                 </a-col>
               </a-row>
               <a-row :gutter="[16, 16]">
-                <a-col :span="12">
+                <a-col :span="24">
                   <a-form-item
                     name="targetUrl"
-                    :rules="[{ required: true, whitespace: true, message: '请输入 WB 前台链接' }]"
+                    :rules="[
+                      {
+                        required: true,
+                        whitespace: true,
+                        message: '请输入有效的 Wildberries HTTPS 链接',
+                      },
+                    ]"
                   >
                     <template #label
                       ><label class="flex-center"
@@ -254,7 +263,11 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                           title="支持 WB 商城列表页链接，包括类目链接、店铺链接、搜索结果页链接。"
                           ><QuestionCircleOutlined class="info-icon" /></a-tooltip></label
                     ></template>
-                    <a-input v-model:value="formData.targetUrl" placeholder="请输入URL" />
+                    <a-textarea
+                      v-model:value="formData.targetUrl"
+                      :rows="3"
+                      placeholder="请输入 WB 商城列表页链接"
+                    />
                   </a-form-item>
                 </a-col>
               </a-row>
@@ -311,7 +324,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                     ><a-select
                       v-model:value="formData.warehouse_id"
                       :disabled="!formData.isUseAutoUpGoods || !formData.client_id"
-                      placeholder="请选择仓库"
+                      placeholder="请选择仓库（选填）"
                       allow-clear
                       ><a-select-option
                         v-for="warehouse in warehouses"
@@ -329,7 +342,7 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                       :disabled="!formData.isUseAutoUpGoods"
                       :min="1"
                       :precision="0"
-                      placeholder="请输入库存" /></a-form-item
+                      placeholder="请输入库存（选填）" /></a-form-item
                 ></a-col>
               </a-row>
               <a-row v-else :gutter="[16, 16]" class="mt-15">
@@ -348,14 +361,17 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
                           v-for="config in configList"
                           :key="config._id"
                           :value="config._id"
-                        >{{ config.name }}</a-select-option>
+                          >{{ config.name }}</a-select-option
+                        >
                       </a-select>
                       <div class="auto-col">
                         <a-button type="link" @click="goConfig">
                           <template #icon><EditOutlined /></template>
                           修改配置
                         </a-button>
-                        <a-tooltip title="跳转到默认浏览器打开ERP修改上架配置，请确保登录的账号一致。修改配置后请重新选择上架配置获取最新数据。">
+                        <a-tooltip
+                          title="跳转到默认浏览器打开ERP修改上架配置，请确保登录的账号一致。修改配置后请重新选择上架配置获取最新数据。"
+                        >
                           <QuestionCircleOutlined class="info-icon" />
                         </a-tooltip>
                       </div>
@@ -365,7 +381,11 @@ defineExpose({ formData, mode, openDialog, saveOldFormdata })
               </a-row>
             </div>
           </section>
-          <PricingSourceFields v-model="formData" :logistics-simple-list="logisticsSimpleList" />
+          <PricingSourceFields
+            v-model="formData"
+            platform="WB"
+            :logistics-simple-list="logisticsSimpleList"
+          />
           <section>
             <h3 class="section-title">选品条件</h3>
             <div class="form-section custom">

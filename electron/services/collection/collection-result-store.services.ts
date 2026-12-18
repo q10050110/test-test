@@ -1,8 +1,9 @@
-import { JsonFileStoreService } from '../common/json-file-store.services.js'
 import type { CollectionResult, CollectionResultSummary } from './type.js'
 
-/** 管理器只缓存摘要；手动上架时才从磁盘加载商品，避免保留整个历史任务的对象图。 */
-export class CollectionResultStore extends JsonFileStoreService {
+/** 仅保存本次软件运行的结果，不写磁盘；退出或切换账号即清空。 */
+export class CollectionResultStore {
+  private results = new Map<string, { summary: CollectionResultSummary; goods: any[] }>()
+  constructor(private readonly limit = 200) {}
   async save(
     taskId: string,
     result: CollectionResult,
@@ -10,22 +11,23 @@ export class CollectionResultStore extends JsonFileStoreService {
   ): Promise<CollectionResultSummary> {
     signal?.throwIfAborted()
     const { upGoodsList, ...summary } = result
-    await this.writeJson(taskId, 'goods', upGoodsList, signal)
-    await this.writeJson(taskId, 'meta', summary, signal)
+    this.results.delete(taskId)
+    this.results.set(taskId, { summary, goods: upGoodsList })
+    while (this.results.size > this.limit) this.results.delete(this.results.keys().next().value!)
     return summary
   }
   async summary(taskId: string): Promise<CollectionResultSummary | undefined> {
-    try {
-      return await this.readJson<CollectionResultSummary>(taskId, 'meta')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-      throw error
-    }
+    return this.results.get(taskId)?.summary
   }
   async goods(taskId: string): Promise<any[]> {
-    return this.readJson<any[]>(taskId, 'goods')
+    const result = this.results.get(taskId)
+    if (!result) throw new Error('本次运行没有该任务的上架商品缓存，请重新执行采集')
+    return result.goods
   }
   async remove(taskId: string) {
-    await this.removeJson(taskId, ['goods', 'meta'])
+    this.results.delete(taskId)
+  }
+  clear() {
+    this.results.clear()
   }
 }

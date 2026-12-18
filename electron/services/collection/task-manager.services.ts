@@ -3,19 +3,15 @@ import { Collection, CollectionRunError } from './collection.services.js'
 import { collectionDependencies } from './collection-runtime.services.js'
 import { CollectionResultStore } from './collection-result-store.services.js'
 import type { CollectionResult, CollectionResultSummary } from './type.js'
-import { createHash } from 'node:crypto'
 import { TaskScope } from '../common/task-scope.services.js'
 import log from '../../log/business.js'
 import request from '../../utils/request.js'
 import { Task } from './type.js'
 import { SysTemUtils } from '../../utils/system.js'
 import { autoUpGoods } from './interface.services.js'
-import { operationStore } from '../../store/index.js'
-import { join } from 'path'
 import { taskPlatform, isWbListUrl, type CollectionPlatform } from './platform.js'
 import { pricingPayload } from './pricing-settings.js'
 import { sourceServicePayload } from './source-settings.js'
-const excelDir = join(SysTemUtils.getAppInfo().userDataPath, 'excel')
 export class TaskManager {
   private static instance: TaskManager
   private tasks: Map<string, Collection> = new Map()
@@ -27,13 +23,7 @@ export class TaskManager {
   private taskQueue: string[] = []
   private mainWindow: BrowserWindow | null = null
   private filePathList = new Map<string, CollectionResultSummary>()
-  private get resultStore() {
-    const userId = String(operationStore.get('user')?._id || 'anonymous')
-    const owner = createHash('sha256').update(userId).digest('hex')
-    return new CollectionResultStore(
-      join(SysTemUtils.getAppInfo().userDataPath, 'collection-results', owner),
-    )
-  }
+  private readonly resultStore = new CollectionResultStore()
   private constructor() {
     this.maxConcurrentTasks = 4
   }
@@ -221,7 +211,7 @@ export class TaskManager {
             }
             this.filePathList.delete(taskId)
             this.filePathList.set(taskId, summary)
-            // 商品数据在磁盘，摘要缓存也设上限。
+            // 商品和摘要都只在内存中保留，限制本次运行的缓存条数。
             while (this.filePathList.size > 200)
               this.filePathList.delete(this.filePathList.keys().next().value!)
           }
@@ -273,7 +263,7 @@ export class TaskManager {
     const task = this.tasks.get(taskId)
     if (!task) return null
     const snapshot = task.getTaskInfo()
-    // 状态同步或结果落盘仍在进行时，操作入口继续保持锁定。
+    // 状态同步或结果缓存仍在进行时，操作入口继续保持锁定。
     if (this.activeTasks.has(taskId) || this.executions.has(taskId)) {
       if (['completed', 'failed', 'cancelled'].includes(snapshot.taskStatus)) {
         return {
@@ -308,36 +298,62 @@ export class TaskManager {
   /**
    * 分页获取所有任务
    */
-  async getAllTasks(params: { pageNo: number; pageSize: number; platform?: CollectionPlatform }): Promise<any> {
+  async getAllTasks(params: { pageNo: number; pageSize: number; platform?: CollectionPlatform; taskStatus?: Task['taskStatus'] | null; taskName?: string }): Promise<any> {
     try {
-      const { data } = await request({
-        url: '/api/auto/autoTask/getTaskList',
-        method: 'post',
-        data: { ...params, platform: taskPlatform(params) },
-      })
+      const platform = taskPlatform(params)
+      const locallyManaged = (id: string) => this.activeTasks.has(id) || this.executions.has(id) || this.taskQueue.includes(id)
+      const hasLocalStatus = () => [...this.tasks.keys()].some(id =>
+        locallyManaged(id) && taskPlatform(this.tasks.get(id)!.getTaskInfo()) === platform)
+      const readPage = async (query: typeof params) => (await request({
+        url: '/api/auto/autoTask/getTaskList', method: 'post', data: { ...query, platform },
+      })).data
+      let mergeBeforePaging = Boolean(params.taskStatus) && hasLocalStatus()
+      let data: any
+      if (!mergeBeforePaging) {
+        data = await readPage(params)
+        // 查询期间任务可能刚启动，此时也必须按本机实时状态重新筛选。
+        mergeBeforePaging = Boolean(params.taskStatus) && hasLocalStatus()
+      }
+      if (mergeBeforePaging) {
+        const { taskStatus: _status, ...query } = params
+        const rows = new Map<string, Task>()
+        for (let pageNo = 1; ; pageNo++) {
+          const page = await readPage({ ...query, pageNo, pageSize: 200 })
+          const before = rows.size
+          for (const row of page.list) rows.set(row._id, row)
+          data ??= page
+          if (!page.list.length || (Number.isFinite(page.total) && rows.size >= page.total)
+            || (!Number.isFinite(page.total) && page.list.length < 200)) break
+          if (rows.size === before) throw new Error('任务列表分页未推进，请重新查询')
+        }
+        data = { ...data, list: [...rows.values()] }
+      }
 
-      for (let task of data.list) {
-        let copyTask = this.filePathList.get(task._id) || (await this.resultStore.summary(task._id))
-        copyTask = this.filePathList.get(task._id) || copyTask
-        const live = this.getTask(task._id)
+      for (const task of data.list) {
+        const cached = this.filePathList.get(task._id)
+        const live = locallyManaged(task._id) ? this.getTask(task._id) : null
         if (live) {
           Object.assign(task, live)
           continue
         }
-        if (copyTask?.status) task.taskStatus = copyTask.status
         task.phase = ['noExecuted', 'pending'].includes(task.taskStatus) ? 'idle' : task.taskStatus
-        task.progress =
-          task.taskStatus !== 'pending'
-            ? copyTask?.progress || { current: 0, total: 0, totalCount: 0 }
-            : { current: 0, total: 0, totalCount: 0 }
-        task.tableFilePath = copyTask?.filePath
-        task.autoResult = copyTask?.autoResult
-        task.hasUpLimit = copyTask?.hasUpLimit
-        if (!task.tableFilePath) {
-          const tableName = `${task.taskName}_${task._id}.xlsx`
-          const filePath = join(excelDir, tableName)
-          if (SysTemUtils.fileOperations.exists(filePath)) task.tableFilePath = filePath
+        if (task.taskStatus === 'noExecuted' || task.taskStatus === 'pending') {
+          task.progress = { current: 0, total: 0, totalCount: 0 }
+          delete task.autoResult
+          delete task.tableFilePath
+          delete task.hasUpLimit
+          continue
         }
+        // 只回填本次运行的结果，缓存终态不覆盖服务端状态。
+        task.progress = cached?.progress || task.progress || { current: 0, total: 0, totalCount: 0 }
+        if (cached?.filePath !== undefined) task.tableFilePath = cached.filePath
+        if (cached?.autoResult !== undefined) task.autoResult = cached.autoResult
+        if (cached?.hasUpLimit !== undefined) task.hasUpLimit = cached.hasUpLimit
+      }
+      if (mergeBeforePaging) {
+        const filtered = data.list.filter((task: Task) => taskPlatform(task) === platform && task.taskStatus === params.taskStatus)
+        const offset = (params.pageNo - 1) * params.pageSize
+        return { ...data, list: filtered.slice(offset, offset + params.pageSize), total: filtered.length }
       }
       return data
     } catch (error) {
@@ -548,6 +564,7 @@ export class TaskManager {
         this.activeTasks.clear()
         this.executions.clear()
         this.filePathList.clear()
+        this.resultStore.clear()
         this.stopping = false
         this.stopPromise = undefined
       }
@@ -557,10 +574,12 @@ export class TaskManager {
 
   async upGoods(task: Task) {
     const result = this.filePathList.get(task._id) || (await this.resultStore.summary(task._id))
-    if (!result) throw new Error('任务不存在')
+    if (!result) throw new Error('本次运行没有该任务的上架商品缓存，请重新执行采集')
     const data = new Map()
     const goods = await this.resultStore.goods(task._id)
     goods.forEach((item: any) => data.set(item.id, item))
-    return autoUpGoods(task, data)
+    const uploaded = await autoUpGoods(task, data)
+    result.autoResult = uploaded
+    return uploaded
   }
 }

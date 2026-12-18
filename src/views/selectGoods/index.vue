@@ -43,13 +43,14 @@ const isWb = computed(() => appStore.platform === 'WB')
 const checkPlatform = (callback: () => void | Promise<void>) =>
   isWb.value ? callback() : check(callback)
 // 表单参数
-const initParams = ref({
+const initParams = ref<{ pageNo: number; pageSize: number; taskName: string; taskStatus?: Task['taskStatus'] }>({
   pageNo: 1,
   pageSize: 10,
   taskName: '',
   taskStatus: undefined,
 })
 const params = ref({ ...initParams.value })
+const knownTaskStatuses = new Map<string, Task['taskStatus']>()
 
 const taskStatusList = ref(taskStatusOptions)
 // 本地请求标记只负责点击后的即时反馈，最终结果由主进程确认。
@@ -99,29 +100,52 @@ const rowSelection: TableProps['rowSelection'] = {
   },
 }
 let listTimer: number | undefined = undefined
+let taskListRequest = 0
+let statusRefreshTimer: number | undefined
 const loading = ref(false)
-const getTaskList = async (reset?: boolean, resetPage?: boolean, isThrottle: boolean = false) => {
+const getTaskList = async (reset?: boolean, resetPage?: boolean, isThrottle: boolean = false): Promise<void> => {
   if (isThrottle) {
     if (listTimer) return
     listTimer = setTimeout(() => (listTimer = undefined), 500)
   }
+  const version = ++taskListRequest
   loading.value = true
   const requestedPlatform = appStore.platform
   if (reset) params.value = { ...initParams.value }
   if (resetPage) params.value.pageNo = 1
-  const { data, code, message } = await window.electronAPI.invoke<Response<TaskList>>(
-    'collection-get-all-tasks',
-    { ...toRaw(params.value), platform: requestedPlatform },
-  )
-  if (requestedPlatform !== appStore.platform) return
-  if (code == 200) {
-    tableData.value = data.list.filter((item) => (item.platform ?? 'OZON') === requestedPlatform)
-    total.value = tableData.value.length === data.list.length ? data.total : tableData.value.length
-    loading.value = false
-    return
+  try {
+    const { data, code, message } = await window.electronAPI.invoke<Response<TaskList>>(
+      'collection-get-all-tasks',
+      { ...toRaw(params.value), platform: requestedPlatform },
+    )
+    if (version !== taskListRequest || requestedPlatform !== appStore.platform) return
+    if (code == 200) {
+      tableData.value = data.list.filter((item) => (item.platform ?? 'OZON') === requestedPlatform)
+      total.value = tableData.value.length === data.list.length ? data.total : tableData.value.length
+      for (const task of tableData.value) if (task._id) knownTaskStatuses.set(task._id, task.taskStatus)
+      const visibleIds = new Set(tableData.value.map(task => task._id))
+      selectData.value = selectData.value?.filter(id => visibleIds.has(id))
+      const lastPage = Math.max(1, Math.ceil(total.value / params.value.pageSize))
+      if (params.value.pageNo > lastPage) {
+        params.value.pageNo = lastPage
+        return getTaskList()
+      }
+      return
+    }
+    feedback.error(message)
+  } catch (error) {
+    if (version === taskListRequest && requestedPlatform === appStore.platform)
+      feedback.error(error instanceof Error ? error.message : '获取任务列表失败')
+  } finally {
+    if (version === taskListRequest) loading.value = false
   }
-  feedback.error(message)
-  loading.value = false
+}
+const scheduleTaskStatusRefresh = () => {
+  if (!params.value.taskStatus || statusRefreshTimer !== undefined) return
+  statusRefreshTimer = setTimeout(() => {
+    statusRefreshTimer = undefined
+    void getTaskList()
+  }, 150)
 }
 getTaskList()
 watch(
@@ -130,6 +154,7 @@ watch(
     selectData.value = []
     tableData.value = []
     total.value = 0
+    knownTaskStatuses.clear()
     getTaskList(true)
     shopList.value = []
     configList.value = []
@@ -273,16 +298,34 @@ const deleteTask = async () => {
 const tabsRef = ref<InstanceType<typeof cLogTab>>()
 const getProgress = async (data?: any) => {
   const { collectionTask, log } = data
+  if ((collectionTask.platform ?? 'OZON') !== appStore.platform) return
+  const previousStatus = knownTaskStatuses.get(collectionTask._id)
+  knownTaskStatuses.set(collectionTask._id, collectionTask.taskStatus)
   let obj = tableData.value?.find((item) => item._id === collectionTask._id)
   if (obj) Object.assign(obj, collectionTask)
+  if (previousStatus !== collectionTask.taskStatus) {
+    if (params.value.taskStatus && collectionTask.taskStatus !== params.value.taskStatus) {
+      tableData.value = tableData.value?.filter(item => item._id !== collectionTask._id)
+      selectData.value = selectData.value?.filter(id => id !== collectionTask._id)
+    }
+    scheduleTaskStatusRefresh()
+  }
   if (log) tabsRef.value?.writeLog(collectionTask._id, log)
 }
 // 列表行也订阅状态事件，不能只依赖进度日志或刷新接口。
 const getTaskStatus = (data?: { task?: Task; status?: Task['taskStatus'] }) => {
   const task = data?.task
   if (!task?._id) return
+  if ((task.platform ?? 'OZON') !== appStore.platform) return
+  const status = data?.status ?? task.taskStatus
+  knownTaskStatuses.set(task._id, status)
   const row = tableData.value?.find((item) => item._id === task._id)
   if (row) Object.assign(row, task, data?.status ? { taskStatus: data.status } : {})
+  if (params.value.taskStatus && status !== params.value.taskStatus) {
+    tableData.value = tableData.value?.filter(item => item._id !== task._id)
+    selectData.value = selectData.value?.filter(id => id !== task._id)
+  }
+  scheduleTaskStatusRefresh()
 }
 
 // 获取分类列表
@@ -459,6 +502,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  ++taskListRequest
+  clearTimeout(statusRefreshTimer)
   window.electronAPI.off('task-progress', getProgress)
   window.electronAPI.off('task-status-update', getTaskStatus)
   window.electronAPI.off('refresh-task-list', refreshTaskList)

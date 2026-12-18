@@ -134,11 +134,17 @@ section {
 }
 
 // 输入框统一高度
-:deep(.ant-input),
+:deep(input.ant-input),
+:deep(.ant-input-affix-wrapper),
 :deep(.ant-input-number),
 :deep(.ant-select-selector) {
   height: 32px;
   border-radius: 4px;
+}
+
+// 带计数器的输入框由外层控制高度，避免内部 input 再撑高一层。
+:deep(.ant-input-affix-wrapper > input.ant-input) {
+  height: auto;
 }
 
 :deep(.ant-input-number) {

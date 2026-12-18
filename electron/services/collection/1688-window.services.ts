@@ -47,7 +47,7 @@ export class WindowService {
       const win = new BrowserWindow({
         width: 1200,
         height: 800,
-        show: true,
+        show: false,
         webPreferences: {
           contextIsolation: true,
           nodeIntegration: false,
@@ -113,8 +113,10 @@ export class WindowService {
             setStage('筛选货源服务', this.options.serviceTimeoutMs ?? 30_000)
             const state = await applySourceServices(
               script => wc.executeJavaScript(script), context.sourceServices, signal,
-              { timeoutMs: this.options.serviceTimeoutMs, pollMs: this.options.pollMs, settleMs: this.options.sortDelayMs,
-                onStage: label => { try { context.onStage?.(`筛选${label}`) } catch {} } },
+              {
+                timeoutMs: this.options.serviceTimeoutMs, pollMs: this.options.pollMs, settleMs: this.options.sortDelayMs,
+                onStage: label => { try { context.onStage?.(`筛选${label}`) } catch { } }
+              },
             )
             if (state.empty) throw new Error('1688筛选后没有可用货源')
             await this.waitForResults(win, signal)

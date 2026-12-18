@@ -14,10 +14,12 @@ watch(
     if (!accountId) return
 
     let active = true
-    onCleanup(() => { active = false })
+    onCleanup(() => {
+      active = false
+    })
     const { code, data } = await window.electronAPI.invoke<Response<HomeData>>(
       'get-today-data-count',
-      {},
+      'OZON',
     )
     if (active && code === 0) dataInfo.value = data
   },

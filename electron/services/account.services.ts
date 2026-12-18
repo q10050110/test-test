@@ -160,12 +160,14 @@ export const getVipPayResult = async (mchOrderNo: string) => {
     }
   }
 }
-export const getTodayDataCount = async () => {
+export const getTodayDataCount = async (platform: 'OZON' | 'WB') => {
   try {
     return await request<InterfaceResult<any>, InterfaceResult<any>>({
       url: '/api/auto/autoTask/getTodayDataCount',
       method: 'post',
-      data: {}
+      data: {
+        platform
+      }
     })
   } catch (error) {
     return {

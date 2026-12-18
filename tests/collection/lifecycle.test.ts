@@ -155,11 +155,50 @@ test('WB uses the page pipeline even with legacy category/AI settings and forwar
 })
 
 test('OZON profit-range selection checks actual profit after detail enrichment, preserving zero', async () => {
-  for (const [profit, expected] of [[0, 1], [10, 1], [11, 0], [undefined, 0]] as const) {
+  for (const [profit, expected] of [[0, 1], [10, 1], ['5', 1], [-1, 0], [11, 0], [undefined, 0], [null, 0], [' ', 0], [false, 0], [NaN, 0]] as const) {
     const f = fixture({ pricingMode: 'filter', profitMin: 0, profitMax: 10 })
     f.services.data.getDetailData = async ({ reqDatas }: any) => reqDatas.map((goods: any) => ({ ...goods, myActualProfitPercent: profit }))
+    let saveCalls = 0
+    const save = f.deps.save
+    f.deps.save = (...args) => { saveCalls++; return save(...args) }
     await f.collection.run()
     assert.equal(f.saved.length, expected)
+    assert.equal(saveCalls, expected)
+  }
+})
+
+test('WB listing SKU profit gates saving the whole SPU without filtering its sibling SKUs', async () => {
+  const cases = [
+    { current: 10, root: 99, expected: 1 },
+    { current: 0, root: 99, expected: 1 },
+    { current: 20, root: -1, expected: 1 },
+    { current: 10, root: undefined, expected: 1 },
+    { current: 21, root: 10, expected: 0 },
+    { current: -1, root: 10, expected: 0 },
+    { current: undefined, root: 10, expected: 0 },
+    { current: null, root: 10, expected: 0 },
+    { current: ' ', root: 10, expected: 0 },
+    { current: 99, root: 99, expected: 1, preset: true },
+  ]
+  for (const check of cases) {
+    const f = fixture({ platform: 'WB', pricingMode: check.preset ? 'preset' : 'filter', profitMin: 0, profitMax: 20 })
+    const raw = ['1', '2', '3'].map(goods_id => ({ goods_id }))
+    // 响应顺序不同，且其他颜色的利润与列表 SKU 不同。
+    const skus = [{ goods_id: '2', myActualProfitPercent: 10 }, { nmID: 1, myActualProfitPercent: check.current }, { goods_id: '3', myActualProfitPercent: 99 }]
+    f.services.data.getDetailData = async ({ reqDatas }: any) => reqDatas.map((item: any) => ({
+      ...item, myActualProfitPercent: check.root, skus, skuCount: 3,
+      formData: { collect_type: 'WB', imt_id: '900', goods_arr: raw },
+    }))
+    let saveCalls = 0
+    const save = f.deps.save
+    f.deps.save = (...args) => { saveCalls++; return save(...args) }
+    await f.collection.run()
+    assert.equal(saveCalls, check.expected, `listing profit ${check.current}, root profit ${check.root}`)
+    assert.equal(f.saved.length, check.expected)
+    if (check.expected) {
+      assert.deepEqual(f.saved[0].skus, skus)
+      assert.deepEqual(f.saved[0].formData.goods_arr, raw)
+    }
   }
 })
 

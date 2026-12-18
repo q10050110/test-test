@@ -788,9 +788,12 @@ export class Collection {
     signal.throwIfAborted()
     const accepted = taskPlatform(this.task) === 'WB' ? filterWbGoods(detail, this.task, true)
       : detail.filter(item => matchesProfitRange(item.myActualProfitPercent, this.task))
-    if (!accepted.length) this.finishProcessing(goods.id, true, taskPlatform(this.task) === 'WB'
-      ? { status: '成功', message: '商品未通过详情筛选，已跳过' }
-      : { status: '失败', message: '服务端商品筛选无结果' })
+    if (!accepted.length) {
+      this.finishProcessing(goods.id, true, taskPlatform(this.task) === 'WB'
+        ? { status: '成功', message: '商品未通过详情筛选，已跳过' }
+        : { status: '失败', message: '服务端商品筛选无结果' })
+      return
+    }
     if (!this.targetReached) {
       for (const item of accepted) {
         const id = String(item.id)

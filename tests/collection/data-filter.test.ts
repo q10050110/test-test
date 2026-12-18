@@ -54,11 +54,11 @@ test('WB detail uses goodsFilter2 and retains card data after backend enrichment
   assert.equal(result[0].formData, formData)
 })
 
-test('OZON preset uses goodsFilter, ranges use goodsFilter2, and WB always uses goodsFilter2 independently of upMode', async () => {
+test('OZON profit pricing uses goodsFilter, sale/ranges use goodsFilter2, and WB always uses goodsFilter2 independently of upMode', async () => {
   const calls: any[] = []
   request = async config => { calls.push(config); return { data: [] } }
   for (const platform of ['OZON', 'WB'] as const) {
-    for (const pricingMode of ['preset', 'filter'] as const) for (const upMode of [undefined, 1, 2]) {
+    for (const pricingMode of ['price', 'preset', 'filter'] as const) for (const upMode of [undefined, 1, 2]) {
       const goods = platform === 'WB' ? { id: '1', formData: wbFormData() } : { id: '1' }
       await new DataProcessService(platform).getDetailData({ taskId: 'task', reqDatas: [goods], pricingMode, upMode } as any)
       assert.equal(calls.at(-1).url, platform === 'OZON' && pricingMode === 'preset'
@@ -66,7 +66,7 @@ test('OZON preset uses goodsFilter, ranges use goodsFilter2, and WB always uses 
       assert.deepEqual(calls.at(-1).data, { taskId: 'task', reqDatas: [platform === 'WB' ? { ...goods, skus: goods.formData!.goods_arr } : goods] })
     }
   }
-  assert.equal(calls.length, 12)
+  assert.equal(calls.length, 18)
 })
 
 test('OZON stored profit-range fields and legacy preset zero infer the correct filter endpoint', async () => {

@@ -2,12 +2,58 @@
 import type { Task, LogisticsSimpleList } from '@/types/selectGoods'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { taskSourceServices } from '../../../../electron/services/collection/source-settings'
+import { adjustedSalePrice } from '../../../../electron/services/collection/pricing-settings'
 const formData = defineModel<Task>({ required: true })
+const props = withDefaults(
+  defineProps<{ logisticsSimpleList: LogisticsSimpleList; platform?: 'OZON' | 'WB' }>(),
+  { platform: 'OZON' },
+)
+const adjustmentDirection = ref<'add' | 'subtract'>('add')
+watch(
+  () => formData.value,
+  (task) => {
+    adjustmentDirection.value = (task.rejustValue ?? 0) < 0 ? 'subtract' : 'add'
+  },
+  { immediate: true },
+)
+const adjustmentAmount = computed({
+  get: () =>
+    formData.value.rejustValue == null ? undefined : Math.abs(formData.value.rejustValue),
+  set: (value: number | undefined | null) => {
+    formData.value.rejustValue =
+      value == null ? undefined : adjustmentDirection.value === 'subtract' ? -value : value
+  },
+})
+const changeDirection = () => {
+  adjustmentAmount.value = adjustmentAmount.value
+}
+const changePricingMode = () => {
+  formData.value.profitMin = undefined
+  formData.value.profitMax = undefined
+  if (formData.value.pricingMode === 'price') {
+    formData.value.myProfitPercent = undefined
+    formData.value.basePriceType = 'originSale'
+    formData.value.rejustType = 'fixed'
+    formData.value.rejustValue = undefined
+    adjustmentDirection.value = 'add'
+  } else {
+    formData.value.basePriceType = undefined
+    formData.value.rejustType = undefined
+    formData.value.rejustValue = undefined
+  }
+}
+const exampleBase = computed(() =>
+  props.platform === 'OZON' && formData.value.basePriceType === 'followMin'
+    ? '跟卖最低价'
+    : '原商品售价',
+)
+const examplePrice = computed(() => adjustedSalePrice(100, formData.value))
 const selectedServices = computed({
   get: () => taskSourceServices(formData.value),
-  set: (values: (string | number | boolean)[]) => { formData.value.sourceService = values.map(String) },
+  set: (values: (string | number | boolean)[]) => {
+    formData.value.sourceService = values.map(String)
+  },
 })
-defineProps<{ logisticsSimpleList: LogisticsSimpleList }>()
 </script>
 
 <template>
@@ -28,40 +74,74 @@ defineProps<{ logisticsSimpleList: LogisticsSimpleList }>()
                   定价模式
                   <a-tooltip>
                     <template #title>
-                      <div><strong>筛选利润率</strong>：按原商品售价计算利润，保留利润率在设定区间内的商品。</div>
-                      <div><strong>预设利润率</strong>：根据设定的目标利润率反推建议售价。</div>
+                      <div>
+                        <strong>按原商品售价定价</strong
+                        >：在所选商品售价基础上，按金额或百分比加价、减价；留空按原价。
+                      </div>
+                      <div><strong>按利润率定价</strong>：根据设定的目标利润率反推建议售价。</div>
                     </template>
                     <QuestionCircleOutlined class="info-icon" />
                   </a-tooltip>
                 </span>
               </template>
-              <a-radio-group v-model:value="formData.pricingMode"
-                ><a-radio value="filter">筛选利润率</a-radio
-                ><a-radio value="preset">预设利润率</a-radio></a-radio-group
+              <a-radio-group v-model:value="formData.pricingMode" @change="changePricingMode"
+                ><a-radio value="price">按原商品售价定价</a-radio
+                ><a-radio value="preset">按利润率定价</a-radio></a-radio-group
               ></a-form-item
             ></a-col
           ></a-row
         >
+        <div v-if="formData.pricingMode === 'price'" class="price-adjustment">
+          <div class="price-adjustment-controls">
+            <span>相对于</span>
+            <strong v-if="platform === 'WB'">原商品售价</strong>
+            <a-select
+              v-else
+              v-model:value="formData.basePriceType"
+              class="price-base-select"
+              :options="[
+                { label: '商品售价', value: 'originSale' },
+                { label: '跟卖最低价', value: 'followMin' },
+              ]"
+            />
+            <a-radio-group
+              v-model:value="adjustmentDirection"
+              button-style="solid"
+              @change="changeDirection"
+            >
+              <a-radio-button value="add">加价</a-radio-button>
+              <a-radio-button value="subtract">减价</a-radio-button>
+            </a-radio-group>
+            <a-input-number
+              v-model:value="adjustmentAmount"
+              :min="0"
+              :precision="2"
+              class="price-adjustment-value"
+              placeholder="留空按原价"
+            />
+            <a-radio-group v-model:value="formData.rejustType" button-style="solid">
+              <a-radio-button value="fixed">¥</a-radio-button>
+              <a-radio-button value="precent">%</a-radio-button>
+            </a-radio-group>
+          </div>
+          <div class="price-example">
+            示例&nbsp; {{ exampleBase }} ¥100 <span class="price-example-arrow">→</span>
+            <strong>我的售价 ¥{{ examplePrice }}</strong>
+          </div>
+        </div>
         <a-row :gutter="[16, 16]">
-          <a-col :span="12">
-            <a-form-item v-if="formData.pricingMode === 'filter'" label="利润率区间"
-              ><div class="range-input-wrapper">
-                <a-input-number
-                  v-model:value="formData.profitMin"
-                  :min="0"
-                  :max="100"
-                  addon-after="%"
-                  placeholder="最低利润率"
-                /><span class="separator">至</span
-                ><a-input-number
-                  v-model:value="formData.profitMax"
-                  :min="0"
-                  :max="100"
-                  addon-after="%"
-                  placeholder="最高利润率"
-                /></div
-            ></a-form-item>
-            <a-form-item v-else label="预设利润率"
+          <a-col v-if="formData.pricingMode === 'preset'" :span="12">
+            <a-form-item
+              label="预设利润率"
+              name="myProfitPercent"
+              :rules="[
+                {
+                  required: true,
+                  type: 'number',
+                  message: '请填写预设利润率',
+                  trigger: ['change', 'blur'],
+                },
+              ]"
               ><a-input-number
                 v-model:value="formData.myProfitPercent"
                 :min="0"
@@ -71,7 +151,10 @@ defineProps<{ logisticsSimpleList: LogisticsSimpleList }>()
             /></a-form-item>
           </a-col>
           <a-col :span="12"
-            ><a-form-item label="国际物流"
+            ><a-form-item
+              label="国际物流"
+              name="internalExpress"
+              :rules="[{ required: true, message: '请选择国际物流', trigger: 'change' }]"
               ><a-select
                 v-model:value="formData.internalExpress"
                 placeholder="请选择物流"
@@ -158,6 +241,45 @@ defineProps<{ logisticsSimpleList: LogisticsSimpleList }>()
     flex: 1;
     min-width: 0;
     width: 0;
+  }
+
+  .price-adjustment {
+    margin-bottom: 20px;
+    padding: 16px;
+    border: 1px solid #e1e8f5;
+    border-radius: 6px;
+    background: #fff;
+  }
+
+  .price-adjustment-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+
+    :deep(.ant-radio-group) {
+      white-space: nowrap;
+    }
+    :deep(.price-base-select) {
+      width: 140px;
+    }
+    :deep(.price-adjustment-value) {
+      width: 132px;
+    }
+  }
+
+  .price-example {
+    margin-top: 12px;
+    color: #7c8da8;
+    font-size: 12px;
+
+    strong {
+      color: #1677ff;
+    }
+  }
+
+  .price-example-arrow {
+    margin: 0 8px;
   }
 }
 </style>

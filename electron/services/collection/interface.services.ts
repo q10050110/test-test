@@ -12,6 +12,7 @@ import { toWbPickRecord } from '../wb/record.services.js'
 import { formatWbCollection, type WbAttribute } from '../wb/collection-format.services.js'
 import { mergeWbFilteredSkus } from '../wb/sku-merge.services.js'
 import { mapConcurrent } from '../common/concurrent-map.services.js'
+import { uploadWbSpus } from '../wb/upload.services.js'
 let configList: ConfigList = []
 let shopList: ShopData[] = []
 let rate: any = null
@@ -191,28 +192,29 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
   signal?.throwIfAborted()
   const platform = taskPlatform(task)
   if (goodsData.size === 0) return '没有可上架的商品'
-  if (platform === 'WB' && [...goodsData.values()].some(row => !(Number(row.resMoney) > 0) || !Number.isFinite(Number(row.resMoney))))
-    throw new Error('WB SPU 缺少有效定价，无法上架')
+  if (platform === 'WB') {
+    // WB 独立按 SPU 提交；OZON 才使用下方的 100 商品批次逻辑。
+    await getConfigList('WB')
+    await getShopList('WB')
+    signal?.throwIfAborted()
+    if (!rate) rate = await getRate()
+    return uploadWbSpus(task, Array.from(goodsData.values()), {
+      configs: configList.filter(item => item.platform === 'WB'),
+      shops: shopList.filter((item: any) => item.platform === 'WB'),
+      rate,
+      submit: (data, active) => batchUpGoods(data, active, 'WB'),
+    }, signal)
+  }
   if (!rate) rate = await getRate()
   signal?.throwIfAborted()
-  const source = platform === 'WB'
-    ? Array.from(goodsData.values()).flatMap(row => wbUploadSkus(row).map(sku => ({ ...sku, id: sku.goods_id, resMoney: row.resMoney, '1688link': row['1688link'] })))
-    : Array.from(goodsData.values())
+  const source = Array.from(goodsData.values())
   const uploadCount = source.length
   const result = []
   let config: Config | undefined
-  // 运行时重新加载，重启应用后或切换平台也不会使用失效的 UI 缓存。
-  if (platform === 'WB') {
-    await getConfigList(platform)
-    await getShopList(platform)
-  }
   signal?.throwIfAborted()
   if (task.upDataConfigId) {
     config = configList?.find((item) => item._id === task.upDataConfigId && item.platform === platform)
-    if (platform === 'WB' && !config) throw new Error('未找到当前平台的上架配置')
   }
-  if (platform === 'WB' && !config && !shopList.some((item: any) => item.client_id === task.client_id && item.platform === platform))
-    throw new Error('未找到当前平台的上架店铺')
   if (!task.unit) {
     const shopId = config ? config?.shopData[0].client_id : task.client_id
     const currency_code = shopList?.find((item: any) => shopId === item.client_id && item.platform === platform)?.currency_code
@@ -223,16 +225,15 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
     upDataConfigId: task.upDataConfigId,
     watermark_id: config ? config?.imgWaterMark : undefined,
     collect_ids: [],
-    has_brand: config ? config?.brands : platform === 'WB' ? false : 126745801,
+    has_brand: config ? config?.brands : 126745801,
     img_order_type: config ? config.imgOrder : 0,
     is_ai: config ? config?.is_ai : false,
-    is_compress: platform !== 'WB',
+    is_compress: true,
     is_down_fx: config ? config?.infringement : false,
     stock: config ? undefined : task.stock,
     up_goods_type: 0,
     use_pack: true,
     warehouse_id: task.warehouse_id,
-    ...(platform === 'WB' ? { warehouseId: task.warehouse_id, platform } : {}),
     total_num: uploadCount,
     ocType: 'auto',
   }
@@ -242,9 +243,8 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
     const chunk = source
       .splice(0, 100)
       .map((item) => ({
-        ...(platform === 'WB' ? item : {}),
         goods_id: item.id,
-        name: platform === 'WB' ? item.name : '',
+        name: '',
         offer_id: config?.offerIdPrefix ? `${config?.offerIdPrefix}-${dayjs(Date.now()).format('YYMMDDHHmm')}-${Math.floor(
           Math.random() * 100000000
         )
@@ -265,7 +265,7 @@ export const autoUpGoods = async (task: Task, goodsData: Map<string, any>, signa
 
     const params = {
       ...baseParams,
-      goods: platform === 'WB' ? chunk : compressData(chunk),
+      goods: compressData(chunk),
     }
     const res = await batchUpGoods(params, signal, platform)
     if (res?.code !== 0) {

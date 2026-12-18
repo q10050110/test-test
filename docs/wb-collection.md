@@ -55,9 +55,10 @@ WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Co
 | `targetUrl` | HTTPS 链接的域名为 `www.wildberries.ru` 即可，不限制路径、页面类型或搜索参数，兼容中文及编码搜索词 |
 | `targetCount` | 空或 0 表示不限，正整数表示实际新增保存的 SPU 目标数 |
 | `isUseCategorySelect`, `aiSelectType`, `expendType` | 分别固定为 `1`, `1`, `false`；不走 OZON 热销分类、AI 与跟卖扩展流程 |
-| `basePriceType` | 利润率区间固定传 `profitRange`；切换预设利润率时清空为 `null` |
-| `profitMin`, `profitMax` | 利润率区间下限、上限，单位 %；允许单边条件和 0，未设限提交 `null` |
-| `pricingMode` | 客户端模式标识 `filter` / `preset`；服务端只返回 `basePriceType: 'profitRange'` 也能正确回填区间模式 |
+| `basePriceType` | 售价模式 WB 固定 `originSale`；OZON 可选 `originSale` / `followMin`。按利润率定价时清空为 `null` |
+| `rejustType`, `rejustValue` | 售价调整单位 `fixed`（人民币）/ `precent`（百分比，沿用历史拼写）；带符号调整值，正数加价、负数减价，留空提交 `0` |
+| `profitMin`, `profitMax` | 新表单两种定价模式均清空为 `null`；仅历史筛选任务运行时继续使用区间 |
+| `pricingMode` | 当前表单提供 `price`（按原商品售价定价）/ `preset`（按利润率定价）；历史 `filter` 任务在未编辑前仍按区间筛选 |
 | `myProfitPercent` | `preset` 模式预设利润率，单位 %；与其他费用之和需小于 100 |
 | `internalExpress`, `rubExpressPrice`, `elsePercent` | WB 物流的 `_id`、国内运费（人民币）、其他费用比例（%） |
 | `sourceType` | 字符串 `0` 综合、`1` 价格最低、`2` 销量最高 |
@@ -67,13 +68,13 @@ WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Co
 | `ratingMin/Max`, `numberOfCommentsMin/Max` | 评分 0～5、评论数量 |
 | `weightRangeMin/Max` | 包装重量范围，kg |
 | `packageLengthMin/Max`, `packageWidthMin/Max`, `packageHeightMin/Max` | 包装长宽高范围，cm |
-| `isUseAutoUpGoods`, `client_id`, `warehouse_id`, `stock`, `upDataConfigId` | 自动上架开关、单店铺配置或上架配置 ID，沿用现有字段，只允许选择 WB 店铺与配置 |
+| `isUseAutoUpGoods`, `client_id`, `warehouse_id`, `stock`, `upDataConfigId` | 自动上架开关、单店铺配置或上架配置 ID，沿用现有字段，只允许选择 WB 店铺与配置。单店铺模式开启自动上架时店铺必选，仓库和库存选填 |
 
 WB 按原型显示内测免费，客户端不执行 OZON 会员与日选品额度的前置检查。服务端须自行实现 WB 的实际授权与额度策略。
 
 编辑时切换定价模式或上架方式，客户端会将不再生效的利润率、店铺、仓库、库存或配置 ID 显式提交为 `null`，服务端必须清空对应旧值，不能忽略这些字段而保留过期配置。
 
-OZON 与 WB 共用商品定价和 1688 货源表单：筛选利润率使用 `basePriceType:'profitRange'/profitMin/profitMax`，预设利润率使用 `myProfitPercent`；两种模式互切时清空无效字段。旧任务的 `targetProfitPercent/targetProfitPercentMax` 可回填为新字段，预设利润率 0 正常保留。创建和编辑均不再提交 `upMode/rejustType/rejustValue`，页面移除新旧版本、定价基准及调整值控件。
+OZON 与 WB 共用商品定价和 1688 货源表单：按原商品售价定价接回原新版的 `basePriceType/rejustType/rejustValue` 字段，支持加价、减价和人民币/百分比调整，并展示实时价格示例。WB 没有定价基准下拉选择，固定原商品售价；OZON 可选商品售价或跟卖最低价。按利润率定价使用必填 `myProfitPercent`，允许 0；国际物流在所有模式下必填。OZON 按利润率定价使用 `goodsFilter`，售价定价使用 `goodsFilter2`；WB 两种模式均使用 `goodsFilter2`。不提交 `upMode`，仅兼容读取旧任务的新版模式。历史利润率区间任务未编辑时继续原有筛选；进入新表单编辑时使用当前两种选项。两平台的任务名称均有 40 字上限和字数计数器。
 
 两平台统一将 `sourceService` 传给 1688 图搜窗口。先应用所选综合/价格/销量优先方式并等待结果，再在用户提供的 DOM 中，通过 `[class*="bottomFilterOption"]` 容器的 `textContent` 精确匹配服务名称，点击整项控件；识别已有勾选状态，已选项不重复切换，同时清除三项中任务未勾选的遗留条件。逐项确认全部服务状态和结果就绪后读取首个非广告商品，之后不再点击排序，避免排序刷新重置服务勾选。优先方式与服务条件同时生效。商品卡片不需要展示服务文字，不再根据卡片中的服务字样过滤。找不到勾选控件、点击未生效、条件互相取消或筛选结果为空时明确失败；取消任务时回收窗口、计时器和监听器。OZON 详情处理完成后也校验实际利润率区间；设有限制而缺少有效利润率时不保存。
 
@@ -112,6 +113,8 @@ OZON 预设利润率调用 `POST /api/auto/filterGoods/goodsFilter`，筛选利�
 
 客户端已从 WB 取得 SPU/SKU 明细和包装信息。返回商品须保留 `id/spuId/formData`（此处为未压缩的原始 SPU 对象），补齐 `myActualProfitPercent`（%）和 `resMoney`（沿用现有人民币售价换算输入）。中文名保存在 `nameZh`。客户端校验包装及利润率范围；有条件而缺少对应数值时不保存。未设置的字段不参与筛选。
 
+筛选利润率模式在调用商品保存接口前校验当前商品的实际利润率。WB 若返回逐 SKU 的 `skus`，按列表商品 `id` 与 `goods_id/nm_id/nmID/id` 匹配当前 SKU，使用该 SKU 的 `myActualProfitPercent` 判断；不能用其他颜色或外层汇总利润代替。列表 SKU 符合区间时保留整个 SPU 的全部 SKU，其他颜色不再逐个剔除；不符合、缺少该 SKU 或缺少有效利润时不调用保存接口。旧响应未提供逐 SKU 数组时兼容外层当前商品利润。预设利润率模式不执行区间筛选。
+
 保存继续调用 `POST /api/goods/autoTask/saveAutoPickRecords`，以 `taskId` 关联任务平台。服务端需保留上述 WB 字段，按 `taskId + spuId` 去重，每次请求保存一个 SPU，返回 `{code:0,data:{newCount:1}}`。重复 SPU 新增为 0 不计入目标。客户端每个保存成功的 SPU 至多累计 1，不按返回的 SKU 数量累加。
 
 保存请求仍为 `{taskId,datas}`。WB 在实际发送前转换为 ERP 选品记录兼容格式，补充以下字段：
@@ -148,7 +151,7 @@ WB 采集窗口使用独立 `persist:wb-collection` 会话。ERP 跳转根据平
 
 店铺列表沿用客户端规范：`client_id`、`shop_name`、`currency_code` 和 `warehouse: [{warehouse_id,name}]`。若 WB 数据源使用原生 `id` 仓库字段，服务端返回前需转换为 `warehouse_id`。
 
-WB 批量上架适配现有 `POST /api/goods/batchUpGoods/wb/batchWBCreateGoods`，展开本地 SPU 的原始 `goods_arr`，按一键上架结构保留 SKU 的原始 `options/dimensions/sizes_table` 等信息。`goods` 直接传数组，`is_compress:false`；使用 `warehouseId` 字段，不使用 OZON 上架路径。真实商品定价和上架须待 WB 筛选返回字段与该接口联调后验证。客户端不会在本地模拟测试中调用真实上架接口。
+WB 上架由独立的 `wb/upload.services.ts` 处理，对齐插件 `wb/components/batchUpGoods.vue` 的 SPU 循环：一个 SPU 一次请求，`goods` 只包含该 SPU 的完整 SKU 数组，不能跨 SPU 拼批或按 100 个 SKU 截断。接口为 `POST /api/goods/batchUpGoods/wb/batchWBCreateGoods`，不压缩，`is_compress:false`；逐 SKU 合并 filter2 定价，保留原始 `options/dimensions/sizes_table`，使用 `warehouseId` 字段。上架配置模式传 `upDataConfigId`、`client_id:-1`；单店铺仓库和库存选填。失败或取消停止后续 SPU 提交。OZON 仍单独压缩后每 100 个商品提交。真实商品定价和上架须待 WB 筛选返回字段与该接口联调后验证。客户端不会在本地模拟测试中调用真实上架接口。
 
 ## 验证与限制
 

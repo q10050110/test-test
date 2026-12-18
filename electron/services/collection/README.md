@@ -42,7 +42,7 @@ flowchart TD
     Saved --> Upload[可选 autoUpGoods]
     Collection --> Result[CollectionResult：本次结果]
     Result --> Manager
-    Manager --> Store[CollectionResultStore：本地结果文件]
+    Manager --> Store[CollectionResultStore：本次运行内存缓存]
     Collection -. 进度与生命周期事件 .-> View
     Manager -. 状态事件 .-> View
 ```
@@ -111,7 +111,7 @@ collection/
 | --- | --- |
 | `tasks` | 尚由管理器持有的 `Collection` 实例，包括未开始、排队和执行中的任务 |
 | `activeTasks` | 正在占用并发名额的任务 ID；收尾期间也占用 |
-| `executions` | 覆盖运行、结果落盘和管理器清理的 Promise |
+| `executions` | 覆盖运行、结果缓存和管理器清理的 Promise |
 | `taskQueue` | 等待启动的采集任务 ID 数组 |
 | `filePathList` | 已结束任务的结果摘要缓存，最多 200 条；名字保留了历史含义，实际不只是文件路径 |
 | `stopping / stopPromise` | 全部停止期间阻止启动新任务，并让重复调用共用停止过程 |
@@ -126,6 +126,8 @@ collection/
 - 全停：`stopAllTasks` 清空等待队列，取消各任务，等待执行记录结束，再重置服务端状态和本地容器。
 
 `getTask` 还承担运行快照的修正：即使 `Collection` 已产生终态，只要管理器仍在同步状态或保存结果，对外仍暴露 `stopping/cleaning`，防止页面提前允许重新执行。
+
+任务列表仅用本次软件运行的内存摘要回填数量、上架结果、额度标志和表格路径，不读写结果 JSON，不查找旧 Excel 恢复列表。退出或切换账号清空缓存。未执行、排队任务清零数量并移除上架标记、旧表格路径；其他状态缺少缓存时保留服务端字段。缓存终态不覆盖服务端状态。正在执行、排队或回收的本机任务使用实时快照；选择状态筛选且该平台存在本机任务时，按原名称/平台条件分批获取候选记录，合并实时状态后再筛选、计算总数和分页。没有本机任务时继续使用服务端分页。前端状态变化会刷新当前筛选与总数，并清除已不匹配的行及勾选；过期列表响应不能覆盖较新的筛选结果。
 
 ### 3.2 `collection.services.ts`：单次运行的组织者
 
@@ -143,7 +145,7 @@ collection/
 | 状态和界面事件 | `getPhase`、`getTaskInfo`、`setStatus`、`outputLog`、`emitLifecycleState` |
 | 配置转换 | `initQueryParams`、`getUpDate` |
 
-`run()` 重复调用返回同一个执行 Promise。这个 Promise 在本实例的清理和状态同步结束后才完成；管理器的结果落盘是更外层的另一段工作。
+`run()` 重复调用返回同一个执行 Promise。这个 Promise 在本实例的清理和状态同步结束后才完成；管理器的结果缓存是更外层的另一段工作。
 
 `execute()` 创建服务及各阶段的工作容器，运行 `workflow`，并在 `finally` 中统一构造结果、清理资源、进入终态。只有 `items` 限制本任务的 1688 图搜并发为 3；其他工作使用 `Infinity` 立即启动。失败或取消时抛出带结果的 `CollectionRunError`，使管理器仍有机会保存已经成功采集的商品。
 
@@ -264,33 +266,23 @@ IPC 通知是结果提示，不是唯一完成条件。上传搜索返回后会�
 这个文件集中处理配置、店铺、物流、保存和上架等接口，主要追踪：
 
 - `autoSaveData → saveData`：分批保存商品，累计服务端返回的 `newCount`。工具支持每批 1000 条，当前 `Collection.saveGoods` 每次传入一个商品。
-- `autoUpGoods → batchUpGoods`：读取配置/店铺/汇率，构造价格、库存、货号等参数，压缩后分批提交；当前上架批次大小为 100。
+- `autoUpGoods → batchUpGoods`：OZON 构造价格、库存、货号等参数，压缩后每 100 个商品提交；WB 分流到 `wb/upload.services.ts`，逐 SPU 将完整 SKU 数组不压缩提交，不跨 SPU 拼批。
 - 配置列表、店铺列表、汇率缓存：用于减少重复获取。
 
 这些是业务服务端接口；`MainWindowService` 通过 OZON 页面发出的请求是另一类来源。排查时应先确认失败属于哪一侧。
 
 `autoUpGoods` 以字符串返回结果，`'success'` 才表示该封装认为成功；自动上架返回其他内容会使本次采集运行失败。这里只能看到客户端处理，服务端事务、幂等和回滚能力需要另外核实。
 
-### 3.12 `collection-result-store.services.ts`：完成结果的本地存储
+### 3.12 `collection-result-store.services.ts`：本次运行的内存结果缓存
 
-`CollectionResultStore` 把完整商品与摘要拆开：
+`CollectionResultStore` 在内存中保留最多 200 个任务的商品和摘要：
 
-- `save`：分别写入商品文件和摘要文件，返回不含 `upGoodsList` 的摘要。
-- `summary`：读取轻量摘要，文件不存在时返回 `undefined`。
-- `goods`：按需读取完整商品，供手动上架使用。
-- `remove`：删除该任务的两类文件。
+- `save`：缓存商品和摘要，返回不含 `upGoodsList` 的摘要。
+- `summary`：读取本次运行的摘要，不存在时返回 `undefined`。
+- `goods`：读取本次运行的商品供手动上架，缓存不存在时要求重新采集。
+- `remove`：释放单个任务；`clear`：切换账号或退出时全部释放。
 
-管理器按账号哈希选择目录，存储层再按任务 ID 哈希生成文件名：
-
-```text
-Electron userData/
-└── collection-results/
-    └── <账号 ID 的 SHA-256>/
-        ├── <任务 ID 的 SHA-256>.goods.json
-        └── <任务 ID 的 SHA-256>.meta.json
-```
-
-每个文件采用临时文件写入后重命名，避免直接覆盖时暴露半份内容；两个文件依次写入，不构成跨文件事务。哈希用于目录/文件命名，并不表示内容已加密。
+不写入结果文件，也不读取旧版本的结果 JSON。重启后缓存为空；服务端保存的选品记录和导出的 Excel 不受此缓存策略影响。手动上架结果会更新本次运行的缓存。
 
 ### 3.13 `excel.services.ts`：Excel 工具能力
 
@@ -377,7 +369,7 @@ getHtmlData
 
 开启自动上架且 `saved` 非空时，才调用 `deps.upload`。上架数据来自已确认保存的商品，而不是所有已解析或已匹配货源的商品。
 
-手动上架走另一条路径：页面 IPC → `TaskManager.upGoods` → 从本地结果文件读取商品 → `autoUpGoods`，不需要重跑采集工作流。
+手动上架走另一条路径：页面 IPC → `TaskManager.upGoods` → 从本次运行的内存缓存读取商品 → `autoUpGoods`。缓存不存在时需重新采集。
 
 ## 5. 状态要分清三种含义
 
@@ -444,7 +436,7 @@ stateDiagram-v2
 | 1688 窗口、回包 IPC、窗口监听 | `WindowService` | 每次调用的清理与 `destroy` |
 | 解析去重集合、基础数据缓存 | `ParseService / DataProcessService` | 各自 `destroy` |
 | 活跃任务记录、并发名额 | `TaskManager` | `executeTask.finally` |
-| 历史商品结果文件 | `CollectionResultStore` | 删除任务时 `remove`；正常完成后保留供手动上架 |
+| 本次运行的商品结果 | `CollectionResultStore` | 删除时 `remove`；退出或切换账号时 `clear`；超过 200 条淘汰最早结果 |
 
 `cleanup` 按资源逐个捕获释放异常，一个资源失败仍继续释放后面的资源。回收主要依靠解除引用、移除监听、停止订阅和关闭窗口，不应靠强制 GC 来掩盖所有权问题。
 
@@ -480,10 +472,10 @@ stateDiagram-v2
 | 位置 | 内容 | 何时使用 |
 | --- | --- | --- |
 | 服务端选品记录 | `autoSaveData` 已确认保存的商品 | 选品业务记录和额度统计 |
-| 本地 JSON 结果 | 完整商品、摘要和终态 | 任务结束后恢复展示、手动上架 |
+| 内存结果缓存 | 本次运行的完整商品、摘要和终态 | 供列表回填和手动上架，退出后不恢复 |
 | Excel 文件 | Excel 工具生成的导出内容 | 取决于实际导出调用，当前采集主线未逐商品写入 |
 
-服务端已保存不保证本地文件一定写入成功；本地落盘失败会记录日志，但管理器仍继续回收。此时手动上架可能缺少所需本地数据。
+手动上架只使用本次运行的结果缓存；缓存被清空或淘汰后需要重新采集，服务端选品记录独立保存。
 
 ### 8.2 主要计数与缓存
 
@@ -496,7 +488,7 @@ stateDiagram-v2
 | 队列 `completed/failed` | 该队列处理完成/失败次数，不等于选品新增数量 |
 | `ParseService` ID 集合 | 累计发现记录与交付去重记录各自独立，生命周期均属于本次运行 |
 | `DataProcessService.data` | 当前运行补全后的基础数据缓存 |
-| 管理器 `filePathList` | 最多 200 条结果摘要，不持有历史任务完整商品数组 |
+| 管理器结果缓存 | 摘要和完整商品均最多保留 200 个任务，退出或切换账号清空 |
 
 `totalCount` 和 `saved.size` 的计量来源不同，不宜直接当作永远相等。最终结果里的 `current` 为 0，表示本次执行结束后的结果快照。
 
@@ -534,7 +526,7 @@ stateDiagram-v2
 - 主采集窗口异常关闭：通过回调使任务失败。
 - 工作流、自动上架失败：进入失败收尾。
 - 状态同步失败：记录警告，不阻止本地资源回收，但服务端状态可能滞后。
-- 本地结果落盘失败：记录错误，管理器仍释放名额。
+- 内存结果缓存失败：记录错误，管理器仍释放名额。
 
 取消请求不能自动回滚服务端已经接受的保存或上架操作。信号检查主要阻止后续本地工作和迟到结果继续流转。
 
@@ -544,13 +536,13 @@ stateDiagram-v2
 | --- | --- |
 | 点击终止后页面没有立即变化 | 页面 `cancellingTaskIds`、`task-state.ts`、状态事件订阅 |
 | 刷新列表后“终止中”消失或重新允许操作 | `TaskManager.getTask/getAllTasks` 的活跃快照覆盖与 `phase` |
-| 任务已显示终态，却一直不启动下一项 | `executeTask.finally` 的结果落盘、`clearStatus` 和并发记录移除 |
+| 任务已显示终态，却一直不启动下一项 | `executeTask.finally` 的结果缓存、`clearStatus` 和并发记录移除 |
 | 页面有商品，任务却没有选品结果 | 依次检查解析数、筛选后数、货源结果、详情结果、保存 `count` |
 | 分类选品提前完成或漏数据 | `categoryMode` 的分页/游标与被等待的详情请求 |
 | 1688 窗口一直挂着 | `createWindow/open`、预加载回包、IPC sender 校验、超时和清理 |
 | 接口 403 或滑块恢复失败 | `OzonRequestWindowService` 的响应、恢复次数、请求窗口导航，以及公共验证协调器 |
 | 保存成功但进度不增加 | `saveGoods` 的 `code/count`，确认是否为服务端认定的新增商品 |
-| 完成后手动上架找不到数据 | `CollectionResultStore` 的账号目录、商品/摘要文件和落盘错误 |
+| 完成后手动上架找不到数据 | 本次运行缓存是否已被清空、删除或淘汰；重启后需要重新采集 |
 | 任务完成但没有 Excel | 核实 `saveExcel` 是否存在真实调用，区分 JSON 与 Excel |
 | 长时间运行后内存持续增加 | 检查窗口/IPC/监听/订阅所有权，再看缓存增长及图搜积压；结合实际指标定位 |
 

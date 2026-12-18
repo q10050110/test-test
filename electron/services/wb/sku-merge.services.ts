@@ -1,18 +1,18 @@
-const skuId = (sku: any) => String(sku?.goods_id ?? sku?.nm_id ?? sku?.nmID ?? sku?.id ?? '')
+export const wbSkuId = (sku: any) => String(sku?.goods_id ?? sku?.nm_id ?? sku?.nmID ?? sku?.id ?? '')
 
 /** 将 filter2 的逐 SKU 计算结果按 ID 合入采集明细，不依赖响应顺序。 */
 export function mergeWbFilteredSkus(rawSkus: any[], filteredSkus: unknown) {
   if (!Array.isArray(filteredSkus)) return rawSkus
-  const ids = new Set(rawSkus.map(skuId))
+  const ids = new Set(rawSkus.map(wbSkuId))
   const updates = new Map<string, any>()
   for (const sku of filteredSkus) {
-    const id = skuId(sku)
+    const id = wbSkuId(sku)
     if (!id || !ids.has(id)) throw new Error(`WB 筛选结果包含未采集的 SKU：${id || '缺少ID'}`)
     if (updates.has(id)) throw new Error(`WB 筛选结果包含重复 SKU：${id}`)
     updates.set(id, sku)
   }
   return rawSkus.map((raw) => {
-    const filtered = updates.get(skuId(raw))
+    const filtered = updates.get(wbSkuId(raw))
     const merged = { ...raw, ...filtered }
     // 接口未回传原始上架属性时保留采集值，业务计算字段的 0/null/false 原样保留。
     for (const key of ['options', 'images', 'sizes_table', 'dimensions'])
