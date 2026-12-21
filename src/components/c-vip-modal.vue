@@ -191,6 +191,9 @@ const getPayInfo = async () => {
         { style: 'margin-bottom: 8px;' },
         `此次充值会员时长：${currentSelectVipInfo.value?.days}天`,
       ),
+      VipInfo.activeDay
+        ? h('div', { style: 'margin-bottom: 8px;' }, `此次活动赠送时长：${VipInfo.activeDay}天`)
+        : '',
       h(
         'div',
         {},

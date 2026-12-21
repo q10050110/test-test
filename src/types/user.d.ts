@@ -39,6 +39,7 @@ export type VipPayInfo = {
   amount: number
   final_days: number
   exchangeDay: number
+  activeDay?: number
   auto_vip_type: number
 }
 

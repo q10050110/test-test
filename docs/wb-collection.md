@@ -131,7 +131,7 @@ OZON 预设利润率调用 `POST /api/auto/filterGoods/goodsFilter`，筛选利�
 | `length/width/height`（cm） | 同名字段乘 10，保存为 mm |
 | `weight`（kg） | 同名字段乘 1000，保存为 g |
 
-保存时调用 `POST /api/goods/batchUpGoods/wb/getAttrBySubjectID`，请求 `{subjectID: 当前SKU.subject_id}`。按照类目字典将 `options` 的属性名称转换为 `charcID`：相同属性放入保存记录的 `formData` 公共属性对象，差异属性放入各条 `skus`；非首个 SKU 独有的属性也保留。数值属性为 number，文本属性按分号分成数组。公共标题、描述及相同包装尺寸上移至 `formData`，不同值留在各 SKU。`skus` 包含 `primary_image/images/goods_id/nmID/sizes_table/video?/weight/origin_price/create_sku_id`，直接传数组。
+保存时调用 `POST /api/goods/batchUpGoods/wb/getAttrBySubjectID`，请求 `{subjectID: 当前SKU.subject_id}`。按照类目字典将 `options` 的属性名称转换为 `charcID`：相同属性放入保存记录的 `formData` 公共属性对象，差异属性放入各条 `skus`；非首个 SKU 独有的属性也保留。数值属性为 number，文本属性按分号分成数组。公共标题、描述及相同包装尺寸上移至 `formData`。无论尺寸是否相同，每个 SKU 仍显式携带厘米单位的 `length/width/height`，从原始 `dimensions` 写入，避免 ERP 按厘米显示时误用外层的毫米值。合并筛选响应时以采集到的 `dimensions/weight`（cm/kg）为准；`origin_data.skus` 同步保留。`skus` 包含 `primary_image/images/goods_id/nmID/sizes_table/video?/weight/origin_price/create_sku_id`，直接传数组。
 
 `goodsFilter2` 返回的 SPU 外层业务字段通过合并原样进入保存请求。逐 SKU 结果先按 `goods_id/nm_id/nmID/id` 匹配原始 `formData.goods_arr` 后合并，不按数组下标匹配，也不将 SPU 的代表售价复制给其他 SKU。保存封装保留 SKU 的全部业务字段，包括 `resMoney/estimateMoney/estimateMoneyRub/myProfit/myActualProfitPercent/logisticsMoney/fbsPrice/fbsPercent`、成本/汇率、`calcError/commissionMatched/commissionError/isBad` 及后续新增字段；`0/null/false` 不被清空。原始 `options/dimensions` 也保留在各条 `skus` 中，`origin_data.skus` 同步记录独立快照。只拆分图片字段及上移公共标题/描述，不再用固定 SKU 字段列表丢弃计算结果。接口未返回某 SKU 的计算值时不编造，出现未采集或重复的 SKU ID 时明确失败。
 

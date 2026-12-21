@@ -72,7 +72,6 @@ export async function uploadWbSpus(
         is_down_fx: config ? config.infringement : false,
         stock: config ? undefined : task.stock,
         warehouseId: config ? undefined : task.warehouse_id,
-        up_goods_type: 0,
         use_pack: true,
         total_num: goods.length,
         ocType: 'auto',

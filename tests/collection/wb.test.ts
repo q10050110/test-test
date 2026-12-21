@@ -163,6 +163,20 @@ test('WB packaging and profit filters wait for details and reject missing requir
   assert.equal(filterWbGoods([{ ...base, brand: 'Без бренда' }], task, false).length, 1)
 })
 
+test('WB packaging bounds use centimeters, reject oversized axes and include exact zero/ten boundaries', () => {
+  const task = { pricingMode: 'price', salePriceMin: 500, salePriceMax: 1500,
+    ratingMin: 4.9, ratingMax: 5, weightRangeMin: 0.05, weightRangeMax: 1,
+    packageLengthMin: 0, packageLengthMax: 10, packageWidthMin: 0, packageWidthMax: 10,
+    packageHeightMin: 0, packageHeightMax: 10 } as Task
+  const row = { id: '1274619342', price: 610, rating: 5, weight: 0.12, length: 8, width: 4, height: 4 }
+  assert.equal(filterWbGoods([row], task, true).length, 1)
+  assert.equal(filterWbGoods([{ ...row, length: 80, width: 40, height: 40 }], task, true).length, 0)
+  for (const key of ['length', 'width', 'height']) {
+    for (const value of [0, 10]) assert.equal(filterWbGoods([{ ...row, [key]: value }], task, true).length, 1)
+    for (const value of [10.01, 80, undefined]) assert.equal(filterWbGoods([{ ...row, [key]: value }], task, true).length, 0)
+  }
+})
+
 test('WB reads page-filtered results without requiring service words on cards', async () => {
   const parse = new WbParseService({ getSellingData: async () => ({}) }, console)
   const html = '<div class="offerListLayoutWrapper--qlAH8LJK"><div data-renderkey="offer_111"><div class="offer-price-row"><span class="textMain--OAg90RFT">12</span><span>.50</span></div><img class="mainImg--KwnHnbbk" src="cover"></div></div>'

@@ -87,9 +87,11 @@ export function formatWbCollection(
     if (sku.video) result.video = sku.video
     if (!commonName && known(sku.name)) result.name = sku.name
     if (!commonDescription && known(sku.description)) result.description = sku.description
-    if (!commonDimensions) {
-      for (const key of ['length', 'width', 'height'])
-        if (known(sku.dimensions?.[key])) result[key] = sku.dimensions[key]
+    // ERP 的 SKU 行直接以 cm 显示，公共尺寸上移后也必须保留逐 SKU 的厘米值。
+    // 不能继承 filter2 可能回传的毫米字段，或让后端回退到 SPU 外层的毫米值。
+    for (const key of ['length', 'width', 'height']) {
+      if (known(sku.dimensions?.[key])) result[key] = sku.dimensions[key]
+      else delete result[key]
     }
     return result
   })

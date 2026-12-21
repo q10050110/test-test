@@ -67,7 +67,10 @@
           "weight": 0.2,
           "origin_price": "694 ₽",
           "create_sku_id": "5deb66bc585b4fc19f686497f340e55e",
-          "name": "商品原文名称A"
+          "name": "商品原文名称A",
+          "length": 30,
+          "width": 20,
+          "height": 10
         },
         {
           "14177449": [
@@ -89,7 +92,10 @@
           "weight": 0.2,
           "origin_price": "694 ₽",
           "create_sku_id": "d515e2d08fd0473ba69317e5882821ff",
-          "name": "商品原文名称B"
+          "name": "商品原文名称B",
+          "length": 30,
+          "width": 20,
+          "height": 10
         }
       ],
       "collect_type": "WB",
@@ -130,7 +136,10 @@
             "weight": 0.2,
             "origin_price": "694 ₽",
             "create_sku_id": "5deb66bc585b4fc19f686497f340e55e",
-            "name": "商品原文名称A"
+            "name": "商品原文名称A",
+            "length": 30,
+            "width": 20,
+            "height": 10
           },
           {
             "14177449": [
@@ -152,7 +161,10 @@
             "weight": 0.2,
             "origin_price": "694 ₽",
             "create_sku_id": "d515e2d08fd0473ba69317e5882821ff",
-            "name": "商品原文名称B"
+            "name": "商品原文名称B",
+            "length": 30,
+            "width": 20,
+            "height": 10
           }
         ],
         "name": null,

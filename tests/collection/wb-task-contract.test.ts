@@ -391,6 +391,38 @@ test('WB collection save loads the category dictionary, merges prior business da
   assert.deepEqual(raw.options, [{ name: 'Пол', value: 'унисекс' }])
 })
 
+test('WB cm filtering through filter2 and save keeps SKU dimensions in cm even when the API returns mm', async () => {
+  const sku = { goods_id: '1274619342', nm_id: 1274619342, imt_id: 900, subject_id: 10,
+    dimensions: { length: 8, width: 4, height: 4 }, weight: 0.12, options: [], images: [], sizes_table: [] }
+  const original = { id: sku.goods_id, spuId: '900', platform: 'WB', price: 610, rating: 5,
+    length: 8, width: 4, height: 4, weight: 0.12, name: 'toy',
+    formData: { collect_type: 'WB', imt_id: '900', goods_arr: [sku] } }
+  let saved: any
+  request = async config => {
+    if (config.url.endsWith('goodsFilter2')) return { data: [{ ...original,
+      length: 80, width: 40, height: 40, weight: 120,
+      skus: [{ goods_id: sku.goods_id, length: 80, width: 40, height: 40, weight: 120,
+        dimensions: { length: 80, width: 40, height: 40 }, resMoney: 48.98 }] }] }
+    if (config.url.includes('translateText')) return { data: '玩具' }
+    if (config.url.endsWith('getAttrBySubjectID')) return { code: 0, data: [] }
+    assert.equal(config.url, '/api/goods/autoTask/saveAutoPickRecords')
+    saved = config.data.datas[0]
+    return { code: 0, data: { newCount: 1 } }
+  }
+  const detail = await new DataProcessService('WB').getDetailData({ taskId: 'wb', reqDatas: [original] })
+  const accepted = filterWbGoods(detail, { pricingMode: 'price', packageLengthMax: 10, packageWidthMax: 10, packageHeightMax: 10 } as Task, true)
+  assert.equal(accepted.length, 1)
+  await autoSaveData({ taskId: 'wb', platform: 'WB', datas: accepted })
+  assert.deepEqual([saved.length, saved.width, saved.height], [80, 40, 40]) // 通用外层字段仍是 mm。
+  assert.deepEqual([saved.skus[0].length, saved.skus[0].width, saved.skus[0].height], [8, 4, 4])
+  assert.deepEqual(saved.skus[0].dimensions, sku.dimensions)
+  assert.equal(saved.skus[0].weight, 0.12)
+  assert.equal(saved.skus[0].resMoney, 48.98)
+  assert.equal(saved.formData.length, 8)
+  assert.equal(saved.origin_data.skus[0].length, 8)
+  assert.equal(original.length, 8)
+})
+
 test('WB dictionary failure or cancellation cannot save a record with lost attributes', async () => {
   const goods = {
     id: '123',

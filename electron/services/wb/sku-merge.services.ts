@@ -17,6 +17,9 @@ export function mergeWbFilteredSkus(rawSkus: any[], filteredSkus: unknown) {
     // 接口未回传原始上架属性时保留采集值，业务计算字段的 0/null/false 原样保留。
     for (const key of ['options', 'images', 'sizes_table', 'dimensions'])
       if (merged[key] == null && raw[key] != null) merged[key] = raw[key]
+    // 包装以 WB 原始 cm/kg 为准，通用接口的 mm/g 不能覆盖原生上架数据。
+    if (raw.dimensions != null) merged.dimensions = { ...raw.dimensions }
+    if (raw.weight != null) merged.weight = raw.weight
     return merged
   })
 }

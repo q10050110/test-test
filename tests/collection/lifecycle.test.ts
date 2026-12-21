@@ -202,6 +202,23 @@ test('WB listing SKU profit gates saving the whole SPU without filtering its sib
   }
 })
 
+test('WB does not call save for packaging dimensions beyond ten centimeters in either pricing mode', async () => {
+  for (const pricingMode of ['price', 'preset'] as const) {
+    for (const length of [8, 10, 10.01, 80]) {
+      const f = fixture({ platform: 'WB', pricingMode, packageLengthMin: 0, packageLengthMax: 10,
+        packageWidthMin: 0, packageWidthMax: 10, packageHeightMin: 0, packageHeightMax: 10 })
+      f.services.data.getDetailData = async ({ reqDatas }: any) => reqDatas.map((item: any) => ({
+        ...item, length, width: 4, height: 4,
+      }))
+      let saveCalls = 0
+      const save = f.deps.save
+      f.deps.save = (...args) => { saveCalls++; return save(...args) }
+      await f.collection.run()
+      assert.equal(saveCalls, length <= 10 ? 1 : 0, `${pricingMode}: ${length} cm`)
+    }
+  }
+})
+
 test('detail requests receive the task pricing mode for both platforms, including legacy preset zero', async () => {
   for (const platform of ['OZON', 'WB'] as const) {
     for (const settings of [{ pricingMode: 'preset' as const }, { basePriceType: 'profitRange' as const }, { myProfitPercent: 0 }]) {
