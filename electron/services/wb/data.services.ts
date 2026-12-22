@@ -274,7 +274,7 @@ export class WbSpuLoader {
               price: `${Number(size.price.product) / 100} ₽`,
             })
           skus.set(id, {
-            goods_id: raw.nm_id,
+            goods_id: raw.imt_id,
             nm_id: raw.nm_id,
             imt_id: raw.imt_id,
             subject_id: raw.data?.subject_id,
