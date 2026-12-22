@@ -76,8 +76,9 @@ test('WB export structure groups listing SKUs by imt_id, expands color cycles an
   assert.equal(payload.imt_id, '900')
   assert.deepEqual(
     payload.goods_arr.map((sku) => sku.goods_id),
-    ['123', '124'],
+    [900, 900],
   )
+  assert.deepEqual(payload.goods_arr.map(sku => sku.nm_id), [123, 124])
   assert.deepEqual(payload.goods_arr[0].colors, ['123', '124'])
   assert.equal(payload.goods_arr[0].sizes_table[0].price, '1299.5 ₽')
   assert.equal(payload.goods_arr[0].subject_id, 10)
@@ -182,7 +183,8 @@ test('WB failed color is recorded as missing while the remaining SPU SKUs are re
   } })
   const [row] = await loader.load([listCard('123'), listCard('124')], signal(), card => failures.push(card.id))
   assert.deepEqual(failures, ['124'])
-  assert.deepEqual(decodeWbFormData(row!.formData).goods_arr.map(sku => sku.goods_id), ['123', '125'])
+  assert.deepEqual(decodeWbFormData(row!.formData).goods_arr.map(sku => sku.goods_id), [900, 900])
+  assert.deepEqual(decodeWbFormData(row!.formData).goods_arr.map(sku => sku.nm_id), [123, 125])
   assert.deepEqual(decodeWbFormData(row!.formData).missing_sku_ids, ['124'])
 })
 

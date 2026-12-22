@@ -157,11 +157,13 @@ WB 上架由独立的 `wb/upload.services.ts` 处理，对齐插件 `wb/componen
 
 ## 验证与限制
 
+逐 SKU 关联与去重优先使用 `nm_id/nmID`，再兼容旧记录的 `goods_id/id`。当前 `goods_id` 可保存 SPU 的 `imt_id`，同 SPU 的多个颜色共用该值时不能据此判为重复 SKU；不同 `nm_id` 的独立价格和利润仍分别保留。只有真正重复的 SKU 身份才拒绝保存当前商品。
+
 任务列表的“最近执行”只展示服务端 `lastRunningTime`。本地实时任务快照不包含该字段，进度和状态事件也不更新它。任务启动的 running 状态成功同步至服务端后，单独调用 `getTaskById` 读取时间，再通过 `task-execution-time-update` 只更新对应行的时间字段，不刷新任务列表；未显示的任务或其他平台事件忽略。原有状态筛选刷新逻辑独立保留。
 
 WB 滚动仍可推进时不会因为连续十次没有新 SPU 而结束；触底后解析到新卡片会重置连续触底次数。
 
-WB 商品卡片请求失败（例如 `net::ERR_QUIC_PROTOCOL_ERROR`）记录单品失败并跳过，其他商品继续采集、筛选和保存。颜色 SKU 请求失败时保留同 SPU 的成功 SKU，并在 `missing_sku_ids` 中记录缺失项。批量 SKU 详情请求失败后逐个获取，单个 SPU 数据解析失败也不会中断其余 SPU。取消任务、关闭窗口以及明确的页面风控等待超时仍会终止任务。
+WB 商品卡片请求失败（例如 `net::ERR_QUIC_PROTOCOL_ERROR`）记录单品失败并跳过，其他商品继续采集、筛选和保存。颜色 SKU 请求失败时保留同 SPU 的成功 SKU，并在 `missing_sku_ids` 中记录缺失项。批量 SKU 详情请求失败后逐个获取，单个 SPU 数据解析失败也不会中断其余 SPU。保存队列同样隔离 WB 单品失败：重复或未知 SKU、属性封装异常、单商品保存异常只标记该 SPU 失败，不计入保存数量、不加入自动上架集合，不中止其他 SPU 或后续分页。重复 SKU 继续严格拒绝，不任意选取一条覆盖。额度不足、取消任务、关闭窗口以及明确的页面风控等待超时仍会终止任务。
 
 `npm run test:collection` 覆盖 WB URL 校验、金额与评分解析、去重、取消、无 OZON 跟卖请求、货源服务、包装/利润率筛选与生命周期。`npm run type-check` 和 Electron TypeScript 检查验证类型。
 

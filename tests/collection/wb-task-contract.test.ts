@@ -423,6 +423,17 @@ test('WB cm filtering through filter2 and save keeps SKU dimensions in cm even w
   assert.equal(original.length, 8)
 })
 
+test('WB duplicate filtered SKUs are rejected before any attribute or save request for that product', async () => {
+  let requests = 0
+  request = async () => { requests++; throw new Error('invalid SPU must not be submitted') }
+  const id = '158204281'
+  await assert.rejects(autoSaveData({ taskId: 'wb-duplicate', platform: 'WB', datas: [{
+    id, spuId: '900', formData: { collect_type: 'WB', imt_id: '900', goods_arr: [{ goods_id: id }] },
+    skus: [{ goods_id: id, resMoney: 10 }, { goods_id: id, resMoney: 20 }],
+  }] }), /WB 筛选结果包含重复 SKU：158204281/)
+  assert.equal(requests, 0)
+})
+
 test('WB dictionary failure or cancellation cannot save a record with lost attributes', async () => {
   const goods = {
     id: '123',

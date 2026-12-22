@@ -1,4 +1,5 @@
-export const wbSkuId = (sku: any) => String(sku?.goods_id ?? sku?.nm_id ?? sku?.nmID ?? sku?.id ?? '')
+// goods_id 可为 SPU 的 imt_id；颜色 SKU 身份必须优先使用 WB 原生 nm_id。
+export const wbSkuId = (sku: any) => String(sku?.nm_id ?? sku?.nmID ?? sku?.goods_id ?? sku?.id ?? '')
 
 /** 将 filter2 的逐 SKU 计算结果按 ID 合入采集明细，不依赖响应顺序。 */
 export function mergeWbFilteredSkus(rawSkus: any[], filteredSkus: unknown) {

@@ -21,6 +21,7 @@ import { VerificationFailedError } from '../../electron/services/common/verifica
 import { BaseDataRequestError } from '../../electron/services/collection/collection-errors.services.js'
 import { WbSpuLoader } from '../../electron/services/wb/data.services.js'
 import { WbParseService } from '../../electron/services/wb/parse.services.js'
+import { mergeWbFilteredSkus } from '../../electron/services/wb/sku-merge.services.js'
 
 async function parsedGoods(goods: any[], signal: AbortSignal, onGoods?: GoodsConsumer, onBatch?: GoodsBatchObserver) {
   if (goods.length) onBatch?.(goods)
@@ -197,6 +198,51 @@ test('running status reads only the task server time after sync and pushes an is
       : ['/api/auto/autoTask/updateStatus', '/api/auto/autoTask/getTaskById'])
     if (updates.length) assert.equal(updates[0].data.lastRunningTime, '2026-12-21 16:50:00')
     assert.equal(f.collection.getTaskInfo().lastRunningTime, 'old-time')
+  }
+})
+
+test('a WB duplicate SKU save validation failure skips its SPU and later page goods still save and upload', async () => {
+  const f = fixture({ platform: 'WB', targetCount: 2, isUseAutoUpGoods: true })
+  const ids = ['158204281', '158204282', '158204283']
+  const row = (id: string) => ({ id, spuId: id, skuCount: 1, cover: 'image',
+    formData: { collect_type: 'WB', imt_id: id, goods_arr: [{ goods_id: id }] },
+    skus: id === ids[0] ? [{ goods_id: id }, { goods_id: id }] : [{ goods_id: id }],
+  })
+  let page = 0, scrolls = 0
+  f.services.parse.ozonListParser = async (_html: unknown, _domain: string, signal: AbortSignal, onGoods?: GoodsConsumer, onBatch?: GoodsBatchObserver) =>
+    parsedGoods(page++ === 0 ? [row(ids[0]!)] : page === 2 ? ids.slice(1).map(row) : [], signal, onGoods, onBatch)
+  f.services.main.scrollPage = async () => ++scrolls === 1
+  const attempts: string[] = []
+  const save = f.deps.save
+  f.deps.save = async (data, signal) => {
+    const goods = data.datas[0]
+    attempts.push(goods.id)
+    mergeWbFilteredSkus(goods.formData.goods_arr, goods.skus)
+    return save(data, signal)
+  }
+  const result = await f.collection.run()
+  assert.equal(result.status, 'completed')
+  assert.deepEqual(attempts.sort(), ids)
+  assert.deepEqual(f.saved.map(goods => goods.id).sort(), ids.slice(1))
+  assert.equal(result.progress.totalCount, 2)
+  assert.equal(result.progress.current, 0)
+  assert.ok(f.calls.includes('upload:2'))
+  assertReleased(f.calls)
+})
+
+test('WB save endpoint rejection only skips the current product, while quota exhaustion remains fatal', async () => {
+  for (const code of [500, 403]) {
+    const f = fixture({ platform: 'WB' })
+    f.deps.save = async () => ({ code, count: 0, message: 'save failed' })
+    if (code === 403) {
+      await assert.rejects(f.collection.run(), (error: any) => error instanceof CollectionRunError && error.result.hasUpLimit)
+    } else {
+      const result = await f.collection.run()
+      assert.equal(result.status, 'completed')
+      assert.equal(result.progress.totalCount, 0)
+      assert.equal(result.progress.current, 0)
+    }
+    assertReleased(f.calls)
   }
 })
 

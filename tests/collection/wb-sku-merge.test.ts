@@ -70,6 +70,18 @@ test('WB save formatting retains every filter2 calculation field per SKU and in 
   assert.deepEqual({ source, filtered }, before)
 })
 
+test('WB SKU matching uses nm_id when different variants share a SPU goods_id', () => {
+  const source = [{ ...raw('123'), goods_id: 900 }, { ...raw('456'), goods_id: 900 }]
+  const merged = mergeWbFilteredSkus(source, [
+    { goods_id: 900, nmID: 456, resMoney: 20 },
+    { goods_id: 900, nm_id: 123, resMoney: 10 },
+  ])
+  assert.deepEqual(merged.map(sku => [sku.goods_id, sku.nm_id, sku.resMoney]), [[900, 123, 10], [900, 456, 20]])
+  assert.throws(() => mergeWbFilteredSkus(source, [
+    { goods_id: 900, nm_id: 123 }, { goods_id: 900, nmID: 123 },
+  ]), /重复 SKU：123/)
+})
+
 test('WB SKU merge preserves raw attributes when the filter response omits them and never substitutes another SKU price', () => {
   const merged = mergeWbFilteredSkus(
     [raw('123'), raw('456')],

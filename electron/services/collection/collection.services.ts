@@ -226,7 +226,8 @@ export class Collection {
         timeoutMs: 0,
         onError: (error, goods) => {
           this.finishProcessing(goods.id, true, { status: '失败', message: this.errorMessage(error) })
-          this.fail(error)
+          // WB 校验、属性封装及保存错误只影响当前 SPU；额度不足仍停止整个任务。
+          if (taskPlatform(this.task) !== 'WB' || this.hasUpLimit) this.fail(error)
         },
         onSettled: goods => this.finishProcessing(goods.id),
       })

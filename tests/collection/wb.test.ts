@@ -177,6 +177,17 @@ test('WB packaging bounds use centimeters, reject oversized axes and include exa
   }
 })
 
+test('WB profit filtering matches the listing nm_id when sibling variants share a SPU goods_id', () => {
+  const task = { pricingMode: 'filter', profitMin: 0, profitMax: 20 } as Task
+  const row = { id: '123', skuCount: 2, skus: [
+    { goods_id: 900, nm_id: 456, myActualProfitPercent: 10 },
+    { goods_id: 900, nmID: 123, myActualProfitPercent: 21 },
+  ] }
+  assert.equal(filterWbGoods([row], task, true).length, 0)
+  row.skus[1]!.myActualProfitPercent = 10
+  assert.equal(filterWbGoods([row], task, true).length, 1)
+})
+
 test('WB reads page-filtered results without requiring service words on cards', async () => {
   const parse = new WbParseService({ getSellingData: async () => ({}) }, console)
   const html = '<div class="offerListLayoutWrapper--qlAH8LJK"><div data-renderkey="offer_111"><div class="offer-price-row"><span class="textMain--OAg90RFT">12</span><span>.50</span></div><img class="mainImg--KwnHnbbk" src="cover"></div></div>'
