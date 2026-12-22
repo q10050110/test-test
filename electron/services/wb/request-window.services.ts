@@ -9,7 +9,6 @@ import {
   type WbTransport,
 } from './request-recovery.services.js'
 import type { VerificationState } from '../ozon/request-window.services.js'
-import { WB_REFRESH_SCRIPT } from './request-scripts.js'
 import { readWbPageState, waitForWbPage } from './page-readiness.services.js'
 import { configureWbBrowser } from './browser-profile.services.js'
 
@@ -72,9 +71,6 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
     } finally {
       scope.stop()
     }
-  }
-  canRefresh(url: string) {
-    return new URL(url).hostname === 'www.wildberries.ru'
   }
   private async evaluate(body: string, signal: AbortSignal) {
     const scope = new TaskScope(AbortSignal.any([signal, this.lifetime.signal]))
@@ -152,25 +148,6 @@ class WbRequestWindow extends BrowserWindowService implements WbTransport {
       throw new Error(`WB ${native ? 'SKU 接口' : '商品卡片'}请求失败：${url}；${detail}`, {
         cause: error,
       })
-    }
-  }
-  async refresh(signal: AbortSignal) {
-    const refreshed = await this.evaluate(WB_REFRESH_SCRIPT, signal)
-    if (!refreshed) {
-      const win = this.browserWindow
-      if (!win || win.isDestroyed()) throw new Error('WB 请求窗口已关闭')
-      await this.loadWindow(win, 'https://www.wildberries.ru/', {
-        event: 'dom-ready',
-        readyDelayMs: 1500,
-        signal,
-        timeoutMs: 60000,
-        allowHttpErrorPage: true,
-      })
-      await waitForWbPage(
-        (active) => readWbPageState(win.webContents, 'request', active),
-        signal,
-        this.onState,
-      )
     }
   }
   override destroy() {

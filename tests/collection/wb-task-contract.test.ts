@@ -557,6 +557,44 @@ test('WB upload submits one intact SPU per request and keeps per-SKU prices and 
   assert.deepEqual(input, before)
 })
 
+test('WB selected upload config dimensions apply to every SKU across SPUs without mutating collected sizes', async () => {
+  for (const dimensions of [{ length: 11, width: 11, height: 11 }, { length: 11 }, undefined, { length: 0, width: -1, height: NaN }]) {
+    const submissions: any[] = []
+    request = async config => {
+      if (config.url.endsWith('getConfig')) return { data: [
+        { _id: 'chosen', platform: 'WB', dimensions, shopData: [{ client_id: 'shop' }] },
+        { _id: 'other', platform: 'WB', dimensions: { length: 99, width: 99, height: 99 }, shopData: [{ client_id: 'shop' }] },
+      ] }
+      if (config.url.endsWith('getAllShopList')) return { data: { list: [{ client_id: 'shop', platform: 'WB', currency_code: 'RUB' }] } }
+      submissions.push(config.data)
+      return { code: 0 }
+    }
+    const rows = ['900', '901'].map(spuId => ({ spuId, resMoney: 100,
+      formData: { collect_type: 'WB', imt_id: spuId, goods_arr: [1, 2].map(index => ({
+        goods_id: `${spuId}-${index}`, imt_id: spuId, weight: 0.12,
+        dimensions: { length: index, width: 4, height: 5 }, options: [{ name: 'color', value: index }],
+      })) },
+    }))
+    const before = structuredClone(rows)
+    const input = new Map(rows.map(row => [row.spuId, row]))
+    assert.equal(await autoUpGoods({ platform: 'WB', upDataConfigId: 'chosen' } as Task, input), 'success')
+    assert.equal(submissions.length, 2)
+    for (const submitted of submissions) {
+      assert.equal(submitted.upDataConfigId, 'chosen')
+      for (const [index, sku] of submitted.goods.entries()) {
+        assert.deepEqual(sku.dimensions, {
+          length: dimensions?.length === 11 ? 11 : index + 1,
+          width: dimensions?.width === 11 ? 11 : 4,
+          height: dimensions?.height === 11 ? 11 : 5,
+        })
+        assert.equal(sku.weight, 0.12)
+        assert.deepEqual(sku.options, before[0]!.formData.goods_arr[index]!.options)
+      }
+    }
+    assert.deepEqual(rows, before)
+  }
+})
+
 test('WB SPU upload stops on failure or cancellation without submitting the next SPU', async () => {
   for (const cancelled of [false, true]) {
     const controller = new AbortController()
@@ -668,6 +706,35 @@ test('WB shops query the current account and unwrap paginated results for the se
   const response = await getShopList('WB')
   assert.equal(response.code, 400)
   assert.deepEqual(response.data, [{ ...row, platform: 'WB' }])
+})
+
+test('WB shop warehouse IDs normalize native id fields and never expose an undefined select option', async () => {
+  const warehouse = [{ warehouse_id: '', id: 42, name: '我的仓库' }, { warehouseId: 43, name: '备用仓库' }, { name: '无效仓库' }]
+  request = async () => ({ data: { list: [{ client_id: 'shop', warehouse }] } })
+  const response = await getShopList('WB')
+  assert.deepEqual(response.data![0].warehouse.map((item: any) => item.warehouse_id), [42, 43])
+  assert.equal(warehouse[0]!.warehouse_id, '')
+})
+
+test('WB management warehouse names are enriched with real IDs from listing shops without selecting a default', async () => {
+  const calls: string[] = []
+  request = async config => {
+    calls.push(config.url)
+    if (config.url.endsWith('getAllShopList')) return { data: { list: [
+      { client_id: '42', shop_name: '测试店铺', warehouse: [{ name: '我的仓库' }] },
+    ] } }
+    assert.equal(config.url, '/api/other/shop/getShopList')
+    return { data: [
+      { platform: 'OZON', client_id: 42, warehouse: [{ warehouse_id: 99, name: '其他平台' }] },
+      { platform: 'WB', client_id: 42, warehouse: [{ id: 123, name: '我的仓库' }] },
+    ] }
+  }
+  const response = await getShopList('WB')
+  assert.equal(response.code, 400)
+  assert.equal(response.data![0].shop_name, '测试店铺')
+  assert.deepEqual(response.data![0].warehouse, [{ id: 123, warehouse_id: 123, name: '我的仓库' }])
+  assert.equal((response.data![0] as any).warehouse_id, undefined)
+  assert.equal(calls.length, 2)
 })
 
 test('WB configs send platform and pagination and accept both known response envelopes', async () => {

@@ -8,11 +8,11 @@ import { parse } from '@vue/compiler-sfc'
 // 执行页面实际使用的列表及事件处理函数，复现 IPC 乱序和筛选中的实时状态变化。
 const source = parse(readFileSync(new URL('../../src/views/selectGoods/index.vue', import.meta.url), 'utf8')).descriptor.scriptSetup!.content
 const ast = ts.createSourceFile('task-list.ts', source, ts.ScriptTarget.Latest, true)
-const names = new Set(['taskListRequest', 'statusRefreshTimer', 'getTaskList', 'scheduleTaskStatusRefresh', 'getTaskStatus', 'getProgress'])
+const names = new Set(['taskListRequest', 'statusRefreshTimer', 'getTaskList', 'scheduleTaskStatusRefresh', 'getTaskStatus', 'getProgress', 'getTaskExecutionTime'])
 const selected = ast.statements.filter(statement => ts.isVariableStatement(statement)
   && statement.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast))))
 const code = ts.transpileModule(selected.map(statement => statement.getText(ast)).join('\n')
-  + '\nglobalThis.handlers = { getTaskList, getTaskStatus, getProgress };',
+  + '\nglobalThis.handlers = { getTaskList, getTaskStatus, getProgress, getTaskExecutionTime };',
 { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
 
 function fixture() {
@@ -72,6 +72,38 @@ test('status events remove mismatched rows and selections and refresh the filter
   await new Promise(setImmediate)
   assert.equal(f.context.tableData.value[0]._id, 'b')
   assert.equal(f.context.total.value, 1)
+})
+
+test('progress and status snapshots cannot replace the server execution time, including with an empty value', async () => {
+  const f = fixture()
+  f.context.tableData.value = [{ _id: 'a', platform: 'WB', taskStatus: 'running', lastRunningTime: '2026-12-21 16:36:50' }]
+  for (const lastRunningTime of ['2026-12-21 16:34:36', undefined, null]) {
+    await f.getProgress({ collectionTask: { _id: 'a', platform: 'WB', taskStatus: 'running', lastRunningTime, progress: { current: 20 } } })
+    f.getTaskStatus({ task: { _id: 'a', platform: 'WB', taskStatus: 'running', lastRunningTime } })
+    assert.equal(f.context.tableData.value[0].lastRunningTime, '2026-12-21 16:36:50')
+    assert.equal(f.context.tableData.value[0].progress.current, 20)
+  }
+})
+
+test('server execution time updates one matching row without requesting or refreshing the list', async () => {
+  const f = fixture()
+  f.context.params.value.taskStatus = undefined
+  f.context.tableData.value = [
+    { _id: 'a', platform: 'WB', taskStatus: 'running', lastRunningTime: 'old', progress: { current: 20 } },
+    { _id: 'b', platform: 'WB', lastRunningTime: 'other' },
+  ]
+  f.getTaskExecutionTime({ taskId: 'a', platform: 'WB', lastRunningTime: '2026-12-21 16:50:00' })
+  assert.equal(f.context.tableData.value[0].lastRunningTime, '2026-12-21 16:50:00')
+  assert.equal(f.context.tableData.value[0].progress.current, 20)
+  assert.equal(f.context.tableData.value[1].lastRunningTime, 'other')
+  f.getTaskExecutionTime({ taskId: 'a', platform: 'OZON', lastRunningTime: 'wrong-platform' })
+  f.getTaskExecutionTime({ taskId: 'missing', platform: 'WB', lastRunningTime: 'not-visible' })
+  f.getTaskExecutionTime({ taskId: 'a', platform: 'WB' })
+  await f.getProgress({ collectionTask: { _id: 'a', platform: 'WB', taskStatus: 'running', lastRunningTime: 'stale' } })
+  f.getTaskStatus({ task: { _id: 'a', platform: 'WB', taskStatus: 'running', lastRunningTime: 'stale' } })
+  assert.equal(f.context.tableData.value[0].lastRunningTime, '2026-12-21 16:50:00')
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.timers.length, 0)
 })
 
 test('progress events refresh only when task status changes and ignore other platforms', async () => {

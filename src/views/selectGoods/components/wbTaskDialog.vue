@@ -57,7 +57,9 @@ const ranges = [
 // 表单动态范围绑定，值只允许写到上面声明的数字字段。
 const rangeData = computed(() => formData.value as unknown as Record<string, number | undefined>)
 const warehouses = computed(
-  () => props.shopList.find((shop) => shop.client_id === formData.value.client_id)?.warehouse ?? [],
+  () =>
+    props.shopList.find((shop) => String(shop.client_id) === String(formData.value.client_id))
+      ?.warehouse ?? [],
 )
 const cancelHandle = () => {
   open.value = false
@@ -72,7 +74,15 @@ const openDialog = () => {
     ...wbPricingForDialog(formData.value),
     sourceType: String(formData.value.sourceType ?? '0'),
     sourceService: taskSourceServices(formData.value),
+    warehouse_id: formData.value.warehouse_id ?? undefined,
     platform: 'WB',
+  }
+  // 任务接口和店铺接口的 ID 可能分别为字符串和数字，回填为选项的实际值。
+  if (formData.value.warehouse_id != null) {
+    const selected = warehouses.value.find(
+      (item) => String(item.warehouse_id) === String(formData.value.warehouse_id),
+    )
+    if (selected) formData.value.warehouse_id = selected.warehouse_id
   }
   open.value = true
 }
@@ -155,6 +165,9 @@ const saveHandle = async (execute: boolean) => {
       targetProfitPercent: undefined,
       targetProfitPercentMax: undefined,
       ...wbPricingPayload(formData.value),
+      // 显式清空选填项，避免 JSON 省略 undefined 后服务端保留旧值。
+      warehouse_id: formData.value.warehouse_id ?? null,
+      stock: formData.value.stock ?? null,
       ...(mode.value
         ? { upDataConfigId: null }
         : { client_id: null, warehouse_id: null, stock: null }),

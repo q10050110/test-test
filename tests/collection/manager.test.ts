@@ -244,6 +244,22 @@ test('sale-price task creation and editing persist signed adjustments and enforc
   } finally { await manager.stopAllTasks() }
 })
 
+test('WB task create and edit explicitly clear optional warehouse and stock rather than omitting them', async () => {
+  const { manager } = setup()
+  const calls: any[] = []
+  request = async config => { calls.push(JSON.parse(JSON.stringify(config.data))); return { data: { taskId: 'wb-warehouse' } } }
+  const task = { platform: 'WB', taskName: 'WB', targetUrl: 'https://www.wildberries.ru/', client_id: 'shop', isUseAutoUpGoods: true }
+  await manager.addTask(task)
+  await manager.addTask({ ...task, _id: 'wb-warehouse', warehouse_id: '42', stock: 5 })
+  await manager.addTask({ ...task, _id: 'wb-warehouse', warehouse_id: undefined, stock: undefined })
+  assert.equal(calls[0].warehouse_id, null)
+  assert.equal(calls[0].stock, null)
+  assert.equal(calls[1].warehouse_id, '42')
+  assert.equal(calls[1].stock, 5)
+  assert.equal(calls[2].warehouse_id, null)
+  assert.equal(calls[2].stock, null)
+})
+
 test('manager starts four tasks together and queues the fifth until a slot is released', async () => {
   const { manager, add } = setup(4)
   const ids = ['a', 'b', 'c', 'd', 'e']
@@ -590,6 +606,22 @@ test('a task starting during a filtered request is included using the unfiltered
   const result = await manager.getAllTasks({ pageNo: 1, pageSize: 10, taskStatus: 'running' })
   assert.equal(result.total, 1)
   assert.equal(result.list[0].taskStatus, 'running')
+})
+
+test('live snapshots omit lastRunningTime and task lists always retain the server execution time', async () => {
+  for (const lastRunningTime of ['2026-12-21 16:36:50', undefined]) {
+    const { manager, add } = setup()
+    const task = add('a')
+    Object.assign(task.info, { taskStatus: 'running', lastRunningTime: '2026-12-21 16:34:36', progress: { current: 20 } })
+    manager.activeTasks.add('a')
+    request = async () => ({ data: { list: [{ _id: 'a', taskStatus: 'running', lastRunningTime }], total: 1 } })
+    const snapshot = manager.getTask('a')
+    assert.equal(Object.hasOwn(snapshot, 'lastRunningTime'), false)
+    assert.equal(task.info.lastRunningTime, '2026-12-21 16:34:36')
+    const result = await manager.getAllTasks({ pageNo: 1, pageSize: 10 })
+    assert.equal(result.list[0].lastRunningTime, lastRunningTime)
+    assert.equal(result.list[0].progress.current, 20)
+  }
 })
 
 test('another platform active task does not change the server pagination and status query', async () => {

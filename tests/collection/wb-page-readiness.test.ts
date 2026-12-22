@@ -137,11 +137,8 @@ test('WB page preparation is outside the API timeout and makes no requests durin
         calls++
         return { status: 200, data: { products: [] } }
       },
-      refresh: async () => {
-        assert.fail('page wait must not refresh SDK')
-      },
     },
-    { request: 5, refresh: 10, retry: 0 },
+    { request: 5, retry: 0 },
   )
   const result = recovery.json(
     'https://www.wildberries.ru/test',

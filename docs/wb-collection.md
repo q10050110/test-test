@@ -4,7 +4,7 @@
 
 客户端已接入平台切换、任务表单、WB 列表卡片采集、滚动与显式下一页、商品去重、1688 图搜、筛选和现有任务生命周期。创建、查询、利润率区间和 WB 物流已按提供的接口约定接入；其余平台分支仍需与服务端联调确认。当前只做本地模拟与回归验证，未执行真实保存或上架。
 
-WB 数据结构和风控处理参考本地插件 `chrome-v3/src/content-scripts/wb/utils/common.js` 的 `getWbExportListRow`、`loadWbExportSpus`、`formatWbExportSpuRow`、`loadWbListSkus`、`dataFormatToApi`，以及 `src/assets/spbangSDK.js` 的会话刷新逻辑。保存按插件采集格式，立即上架按插件一键上架格式；WB 数据直接传对象和数组，不压缩。
+WB 数据结构参考本地插件 `chrome-v3/src/content-scripts/wb/utils/common.js` 的 `getWbExportListRow`、`loadWbExportSpus`、`formatWbExportSpuRow`、`loadWbListSkus`、`dataFormatToApi`。保存按插件采集格式，立即上架按插件一键上架格式；WB 数据直接传对象和数组，不压缩。接口响应异常不再触发自动会话刷新。
 
 ## SPU 采集和风控恢复
 
@@ -22,9 +22,9 @@ WB 窗口在首次导航之前配置 User-Agent：保留当前内置 Chromium �
 
 `card.json` 只按商品 SKU ID 计算篮子分片并拼接为 `https://basket-xx.wbcontent.net/vol.../part.../{sku}/info/ru/card.json`，不从商品链接或列表图片地址推导。相同 SKU 的卡片请求地址固定；请求窗口不再对内部生成的地址做额外的域名白名单校验。
 
-WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Cookie，附带同一页面的 `wbx__sessionID` 作为 `Deviceid`。相同 Session 的任务共用请求窗口和刷新门闩。站内接口出现 401/403/429、200 HTML 或缺少有效 `products` 时，暂停新请求、共用一次会话刷新，并逐一重放原始请求一次。刷新最多等待 60 秒；仍然失败时任务明确报错，不把风控响应当空列表。408、5xx 和网络异常最多重试两次，使用递增等待且支持取消。
+WB 原生 SKU 详情仍在独立 WB Session 的页面内执行，保留原站 Cookie，附带同一页面的 `wbx__sessionID` 作为 `Deviceid`。相同 Session 的任务共用请求窗口。站内接口出现 401/403/429、200 HTML 或缺少有效 `products` 时，直接返回包含 URL、HTTP 状态及内容类型的请求错误，不推断为风控，不刷新会话或重放该请求，也不锁住同一 Session 的后续请求。408、5xx 和网络异常仍最多重试两次，使用递增等待且支持取消。
 
-刷新调用本站 `ANTI_SDK_WB_1593654467.createToken()`，临时观察它的正常 `create-token` 响应并更新 `x_wbaas_token`。只清理旧风控 token，保留其他账号 Cookie；成功、异常、取消时均恢复原始 `fetch`。SDK 不存在时重新加载同会话的 WB 页面后再重试。该逻辑没有自动完成 CAPTCHA；如需人工验证，失败信息会提示完成验证后重试。一个任务取消不会中断其他任务共享的刷新，最后一个任务释放后关闭请求窗口。
+已移除自动会话恢复及相关 token 脚本。风控仅由页面的明确文案、倒计时或可见验证码识别，等待网站恢复；页面风控等待超时会终止任务。最后一个任务释放后关闭请求窗口。
 
 ## SPU 采集内存结构
 
@@ -149,15 +149,19 @@ WB 配置使用 `POST /api/goods/upGoodsConfig/getConfig`，请求 `{platform:'W
 
 WB 采集窗口使用独立 `persist:wb-collection` 会话。ERP 跳转根据平台指向 `test-wb.shopbang.cn` / `wb.shopbang.cn`。
 
-店铺列表沿用客户端规范：`client_id`、`shop_name`、`currency_code` 和 `warehouse: [{warehouse_id,name}]`。若 WB 数据源使用原生 `id` 仓库字段，服务端返回前需转换为 `warehouse_id`。
+店铺列表沿用客户端规范：`client_id`、`shop_name`、`currency_code` 和 `warehouse: [{warehouse_id,name}]`。客户端兼容 WB 仓库的 `id`、`warehouseId`，选择首个非空 ID 映射到 `warehouse_id`。管理列表只有名称而没有可用仓库 ID 时，从 `/api/other/shop/getShopList` 补齐同平台、同账号、同店铺的真实仓库，避免直接过滤后丢失选项；店铺与仓库 ID 比较兼容字符串和数字。不使用名称或下标伪造 ID，避免空值匹配到第一个仓库。未选仓库或库存时，创建、编辑明确传 `null` 清空旧值；编辑回填不默认选择仓库。实际上架时空的仓库、库存字段省略。
 
 WB 上架由独立的 `wb/upload.services.ts` 处理，对齐插件 `wb/components/batchUpGoods.vue` 的 SPU 循环：一个 SPU 一次请求，`goods` 只包含该 SPU 的完整 SKU 数组，不能跨 SPU 拼批或按 100 个 SKU 截断。接口为 `POST /api/goods/batchUpGoods/wb/batchWBCreateGoods`，不压缩，`is_compress:false`；逐 SKU 合并 filter2 定价，保留原始 `options/dimensions/sizes_table`，使用 `warehouseId` 字段。上架配置模式传 `upDataConfigId`、`client_id:-1`；单店铺仓库和库存选填。失败或取消停止后续 SPU 提交。OZON 仍单独压缩后每 100 个商品提交。真实商品定价和上架须待 WB 筛选返回字段与该接口联调后验证。客户端不会在本地模拟测试中调用真实上架接口。
 
+选择上架配置后，配置中的有效 `dimensions.length/width/height`（cm）会覆盖本次上架的所有 SPU、所有 SKU 对应尺寸。例如 `{length:11,width:11,height:11}` 会让每个提交的 SKU 使用 `11 × 11 × 11 cm`。只设置部分尺寸时保留其余原值；空、非正或非数值配置不覆盖。覆盖仅作用于上架请求副本，不修改采集、筛选或选品记录的原始尺寸。
+
 ## 验证与限制
+
+任务列表的“最近执行”只展示服务端 `lastRunningTime`。本地实时任务快照不包含该字段，进度和状态事件也不更新它。任务启动的 running 状态成功同步至服务端后，单独调用 `getTaskById` 读取时间，再通过 `task-execution-time-update` 只更新对应行的时间字段，不刷新任务列表；未显示的任务或其他平台事件忽略。原有状态筛选刷新逻辑独立保留。
 
 WB 滚动仍可推进时不会因为连续十次没有新 SPU 而结束；触底后解析到新卡片会重置连续触底次数。
 
-WB 商品卡片请求失败（例如 `net::ERR_QUIC_PROTOCOL_ERROR`）记录单品失败并跳过，其他商品继续采集、筛选和保存。颜色 SKU 请求失败时保留同 SPU 的成功 SKU，并在 `missing_sku_ids` 中记录缺失项。批量 SKU 详情请求失败后逐个获取，单个 SPU 数据解析失败也不会中断其余 SPU。取消任务、关闭窗口以及会话风控恢复失败仍会终止任务。
+WB 商品卡片请求失败（例如 `net::ERR_QUIC_PROTOCOL_ERROR`）记录单品失败并跳过，其他商品继续采集、筛选和保存。颜色 SKU 请求失败时保留同 SPU 的成功 SKU，并在 `missing_sku_ids` 中记录缺失项。批量 SKU 详情请求失败后逐个获取，单个 SPU 数据解析失败也不会中断其余 SPU。取消任务、关闭窗口以及明确的页面风控等待超时仍会终止任务。
 
 `npm run test:collection` 覆盖 WB URL 校验、金额与评分解析、去重、取消、无 OZON 跟卖请求、货源服务、包装/利润率筛选与生命周期。`npm run type-check` 和 Electron TypeScript 检查验证类型。
 

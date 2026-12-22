@@ -59,6 +59,9 @@ export class TaskManager {
   addTask(taskData: Task): Promise<string> {
     const { upMode, rejustType, rejustValue, targetProfitPercent, targetProfitPercentMax, ...fields } = taskData
     taskData = { ...sourceServicePayload(fields), platform: taskPlatform(taskData), ...pricingPayload(taskData) } as Task
+    if (taskPlatform(taskData) === 'WB') {
+      taskData = { ...taskData, warehouse_id: taskData.warehouse_id ?? null, stock: taskData.stock ?? null } as Task
+    }
     if (taskPlatform(taskData) === 'WB' && !isWbListUrl(taskData.targetUrl))
       return Promise.reject(new Error('请输入 www.wildberries.ru 域名的 HTTPS 链接'))
     return new Promise(async (resolve, reject) => {
@@ -262,7 +265,8 @@ export class TaskManager {
   getTask(taskId: string) {
     const task = this.tasks.get(taskId)
     if (!task) return null
-    const snapshot = task.getTaskInfo()
+    // 最近执行时间由服务端维护，不放入本地实时快照覆盖列表值。
+    const { lastRunningTime: _lastRunningTime, ...snapshot } = task.getTaskInfo()
     // 状态同步或结果缓存仍在进行时，操作入口继续保持锁定。
     if (this.activeTasks.has(taskId) || this.executions.has(taskId)) {
       if (['completed', 'failed', 'cancelled'].includes(snapshot.taskStatus)) {

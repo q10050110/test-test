@@ -30,13 +30,13 @@ export interface Task {
   verification?: { phase: 'waiting' | 'verifying' | 'retrying' | 'ready' | 'failed'; attempt?: number; reason?: 'wb-page'; retryAfterSeconds?: number }
   isUseAutoUpGoods?: boolean
   upDataConfigId?: string
-  warehouse_id?: string
+  warehouse_id?: string | number
   stock?: number
   client_id?: string
   progress: any
   createTime: string
   updateTime: string
-  lastRunningTime: string
+  lastRunningTime?: string
   taskName: string
   targetUrl: string
   myProfitPercent?: number
@@ -133,6 +133,7 @@ export type ShopData = {
 }
 
 export type Config = {
+  dimensions?: { length?: number; width?: number; height?: number }
   brands: number
   createTime: string
   imgOrder: number

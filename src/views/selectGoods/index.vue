@@ -302,7 +302,8 @@ const getProgress = async (data?: any) => {
   const previousStatus = knownTaskStatuses.get(collectionTask._id)
   knownTaskStatuses.set(collectionTask._id, collectionTask.taskStatus)
   let obj = tableData.value?.find((item) => item._id === collectionTask._id)
-  if (obj) Object.assign(obj, collectionTask)
+  const { lastRunningTime: _lastRunningTime, ...progress } = collectionTask
+  if (obj) Object.assign(obj, progress)
   if (previousStatus !== collectionTask.taskStatus) {
     if (params.value.taskStatus && collectionTask.taskStatus !== params.value.taskStatus) {
       tableData.value = tableData.value?.filter(item => item._id !== collectionTask._id)
@@ -320,12 +321,20 @@ const getTaskStatus = (data?: { task?: Task; status?: Task['taskStatus'] }) => {
   const status = data?.status ?? task.taskStatus
   knownTaskStatuses.set(task._id, status)
   const row = tableData.value?.find((item) => item._id === task._id)
-  if (row) Object.assign(row, task, data?.status ? { taskStatus: data.status } : {})
+  const { lastRunningTime: _lastRunningTime, ...snapshot } = task
+  if (row) Object.assign(row, snapshot, data?.status ? { taskStatus: data.status } : {})
   if (params.value.taskStatus && status !== params.value.taskStatus) {
     tableData.value = tableData.value?.filter(item => item._id !== task._id)
     selectData.value = selectData.value?.filter(id => id !== task._id)
   }
   scheduleTaskStatusRefresh()
+}
+
+// 单独应用服务端确认的执行时间，不合并任务快照，也不刷新列表。
+const getTaskExecutionTime = (data?: { taskId: string; platform?: 'WB' | 'OZON'; lastRunningTime?: string }) => {
+  if (!data || (data.platform ?? 'OZON') !== appStore.platform || data.lastRunningTime == null) return
+  const row = tableData.value?.find(item => item._id === data.taskId)
+  if (row) row.lastRunningTime = data.lastRunningTime
 }
 
 // 获取分类列表
@@ -492,6 +501,7 @@ const getRunningTask = async () => {
 onMounted(async () => {
   window.electronAPI.on('task-progress', getProgress)
   window.electronAPI.on('task-status-update', getTaskStatus)
+  window.electronAPI.on('task-execution-time-update', getTaskExecutionTime)
   window.electronAPI.on('refresh-task-list', refreshTaskList)
   getRunningTask()
   if (!isWb.value) await getCategoryList()
@@ -506,6 +516,7 @@ onUnmounted(() => {
   clearTimeout(statusRefreshTimer)
   window.electronAPI.off('task-progress', getProgress)
   window.electronAPI.off('task-status-update', getTaskStatus)
+  window.electronAPI.off('task-execution-time-update', getTaskExecutionTime)
   window.electronAPI.off('refresh-task-list', refreshTaskList)
 })
 </script>

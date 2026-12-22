@@ -24,9 +24,15 @@ export async function uploadWbSpus(
     : undefined
   if (task.upDataConfigId && !config) throw new Error('未找到当前平台的上架配置')
   const shopId = config ? config.shopData[0]?.client_id : task.client_id
-  const shop = context.shops.find((item) => item.client_id === shopId)
+  const shop = context.shops.find((item) => String(item.client_id) === String(shopId))
   if (config ? !config.shopData.length : !shop) throw new Error('未找到当前平台的上架店铺')
   const unit = task.unit ?? getShopCurCode(shop?.currency_code || 'CNY')
+  const configuredDimensions: Record<string, number> = {}
+  for (const key of ['length', 'width', 'height'] as const) {
+    const value = config?.dimensions?.[key]
+    if (value != null && Number.isFinite(Number(value)) && Number(value) > 0)
+      configuredDimensions[key] = Number(value)
+  }
   // 提交前检查完整数据；逐 SKU 合并筛选结果，不能用列表 SKU 售价覆盖同 SPU 其他颜色。
   const groups = rows.map((row) => {
     const skus = mergeWbFilteredSkus(wbUploadSkus(row), row.skus)
@@ -43,6 +49,9 @@ export async function uploadWbSpus(
       const oldPrice = (sale * (config?.cropPrice ? config.cropPrice / 100 : 1.6)).toFixed(2)
       return {
         ...sku,
+        ...(Object.keys(configuredDimensions).length
+          ? { dimensions: { ...sku.dimensions, ...configuredDimensions } }
+          : {}),
         offer_id: `${config?.offerIdPrefix || 'ob'}-${randomUUID().replace(/-/g, '').slice(0, 16)}`,
         price,
         old_price: oldPrice,
@@ -50,8 +59,8 @@ export async function uploadWbSpus(
         goods_source_url: row['1688link'] ?? row.goods_source_url,
         goods_source_remark: row.sourceRemark ?? row.goods_source_remark,
         goods_purchase_cost: row.sourcePrice ?? row.goods_purchase_cost,
-        stock: config ? undefined : task.stock,
-        warehouseId: config ? undefined : task.warehouse_id,
+        stock: config ? undefined : task.stock ?? undefined,
+        warehouseId: config ? undefined : task.warehouse_id ?? undefined,
       }
     })
     return { spuId: row.spuId, goods }
@@ -70,8 +79,8 @@ export async function uploadWbSpus(
         is_ai: config ? config.is_ai : false,
         is_compress: false,
         is_down_fx: config ? config.infringement : false,
-        stock: config ? undefined : task.stock,
-        warehouseId: config ? undefined : task.warehouse_id,
+        stock: config ? undefined : task.stock ?? undefined,
+        warehouseId: config ? undefined : task.warehouse_id ?? undefined,
         use_pack: true,
         total_num: goods.length,
         ocType: 'auto',

@@ -197,9 +197,11 @@ const getPayInfo = async () => {
       h(
         'div',
         {},
-        `到期时间：${dayjs()
-          .add(selectedCard.value === 1 ? 1 : VipInfo.final_days, 'day')
-          .format('YYYY-MM-DD HH:mm:ss')}`,
+        `到期时间：${
+          selectedCard.value === 1
+            ? dayjs().add(1, 'day').format('YYYY-MM-DD HH:mm:ss')
+            : dayjs(VipInfo.expect_expire_time).format('YYYY-MM-DD HH:mm:ss')
+        }`,
       ),
     ])
     Modal.confirm({

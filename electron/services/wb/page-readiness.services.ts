@@ -2,6 +2,7 @@ import type { WebContents } from 'electron'
 import { executePageJavaScript } from '../common/page-readiness.services.js'
 import { TaskScope } from '../common/task-scope.services.js'
 import type { VerificationState } from '../ozon/request-window.services.js'
+import { WbRiskError } from './request-recovery.services.js'
 
 export interface WbPageState {
   kind: 'ready' | 'loading' | 'blocked'
@@ -88,7 +89,7 @@ export async function waitForWbPage(
       if (Date.now() - started >= (blocked ? riskTimeout : normalTimeout)) {
         if (blocked) {
           onState?.({ phase: 'failed', reason: 'wb-page' })
-          throw new Error('WB 页面风控等待超时（3分钟），网站尚未放行，请稍后重试或联系 WB 支持')
+          throw new WbRiskError('WB 页面风控等待超时（3分钟），网站尚未放行，请稍后重试或联系 WB 支持')
         }
         throw new Error('WB 列表加载超时，请确认页面已正常打开')
       }

@@ -11,8 +11,6 @@ import {
   WbRequestRecovery,
   WbRiskError,
 } from '../../electron/services/wb/request-recovery.services.js'
-import { runInNewContext } from 'node:vm'
-import { WB_REFRESH_SCRIPT } from '../../electron/services/wb/request-scripts.js'
 
 const signal = () => new AbortController().signal
 const listCard = (id: string) => ({
@@ -283,187 +281,74 @@ test('WB parse progress and delivery deduplicate SPUs across pages with differen
   loader.destroy()
 })
 
-test('simultaneous WB risk responses share one refresh and replay each exact request once', async () => {
-  const entered = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>()
-  let refreshes = 0,
-    ready = false
-  const urls: string[] = []
-  const recovery = new WbRequestRecovery(
-    {
-      request: async (url) => {
-        urls.push(url)
-        return ready
-          ? { status: 200, data: { products: [] } }
-          : { status: 403, data: '<html>verification</html>' }
-      },
-      refresh: async () => {
-        refreshes++
-        entered.resolve()
-        await release.promise
-        ready = true
-      },
-    },
-    { request: 100, refresh: 500, retry: 0 },
-  )
-  const a = recovery.json('https://www.wildberries.ru/request-a', signal(), (data) =>
-    Array.isArray(data.products),
-  )
-  const b = recovery.json('https://www.wildberries.ru/request-b', signal(), (data) =>
-    Array.isArray(data.products),
-  )
-  await entered.promise
-  const c = recovery.json('https://www.wildberries.ru/request-c', signal(), (data) =>
-    Array.isArray(data.products),
-  )
-  assert.equal(urls.includes('https://www.wildberries.ru/request-c'), false)
-  release.resolve()
-  await Promise.all([a, b, c])
-  assert.equal(refreshes, 1)
-  assert.equal(urls.filter((url) => url.endsWith('request-a')).length, 2)
-  assert.equal(urls.filter((url) => url.endsWith('request-b')).length, 2)
-  assert.equal(urls.filter((url) => url.endsWith('request-c')).length, 1)
-  recovery.destroy()
-})
-
-test('cancelling one WB waiter preserves the shared refresh and another task', async () => {
-  const entered = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>()
-  let ready = false
-  const recovery = new WbRequestRecovery(
-    {
-      request: async () => ({ status: ready ? 200 : 403, data: ready ? { products: [] } : null }),
-      refresh: async () => {
-        entered.resolve()
-        await release.promise
-        ready = true
-      },
-    },
-    { request: 100, refresh: 500, retry: 0 },
-  )
-  const controller = new AbortController()
-  const a = recovery.json('https://www.wildberries.ru/a', controller.signal, (data) =>
-    Array.isArray(data?.products),
-  )
-  const rejected = assert.rejects(a, /cancel task/)
-  await entered.promise
-  const b = recovery.json('https://www.wildberries.ru/b', signal(), (data) =>
-    Array.isArray(data?.products),
-  )
-  controller.abort(new Error('cancel task'))
-  await rejected
-  release.resolve()
-  await b
-  recovery.destroy()
-})
-
-test('200 HTML, missing products and 429 responses fail after one recovery without reporting an empty list', async () => {
+test('WB invalid SKU responses fail directly without session recovery or poisoning later requests', async () => {
   for (const response of [
-    { status: 200, data: '<html>captcha</html>' },
-    { status: 200, data: {} },
-    { status: 429, data: null },
+    { status: 401, data: null }, { status: 403, data: null }, { status: 429, data: null },
+    { status: 200, data: '<html>captcha</html>', contentType: 'text/html' },
+    { status: 200, data: {}, contentType: 'application/json' },
   ]) {
-    let attempts = 0,
-      refreshes = 0
-    const recovery = new WbRequestRecovery(
-      {
-        request: async () => {
-          attempts++
-          return response
-        },
-        refresh: async () => {
-          refreshes++
-        },
-      },
-      { request: 100, refresh: 100, retry: 0 },
-    )
-    await assert.rejects(
-      recovery.json('https://www.wildberries.ru/a', signal(), (data) =>
-        Array.isArray(data?.products),
-      ),
-      WbRiskError,
-    )
+    let attempts = 0
+    const states: any[] = []
+    const recovery = new WbRequestRecovery({ request: async () => {
+      attempts++
+      return attempts === 1 ? response : { status: 200, data: { products: [] } }
+    } }, { request: 100, retry: 0 })
+    recovery.listeners.add(state => states.push(state))
+    await assert.rejects(recovery.json('https://www.wildberries.ru/a', signal(), data => Array.isArray(data?.products)), error => {
+      assert.ok(!(error instanceof WbRiskError))
+      assert.match(String(error), new RegExp(`HTTP ${response.status}`))
+      assert.match(String(error), /SKU 接口响应无效/)
+      return true
+    })
+    assert.equal(attempts, 1)
+    assert.deepEqual(states, [])
+    assert.deepEqual(await recovery.json('https://www.wildberries.ru/b', signal(), data => Array.isArray(data?.products)), { products: [] })
     assert.equal(attempts, 2)
-    assert.equal(refreshes, 1)
     recovery.destroy()
   }
 })
 
-test('WB refresh timeout and shutdown abort underlying recovery work', async () => {
-  let active: AbortSignal | undefined
-  const recovery = new WbRequestRecovery(
-    {
-      request: async () => ({ status: 403, data: null }),
-      refresh: async (signal) => {
-        active = signal
-        await new Promise(() => {})
-      },
-    },
-    { request: 100, refresh: 15, retry: 0 },
-  )
-  await assert.rejects(
-    recovery.json('https://www.wildberries.ru/a', signal(), () => false),
-    WbRiskError,
-  )
-  assert.equal(active!.aborted, true)
-  recovery.destroy()
+test('WB missing cards return undefined and invalid CDN data does not become a session risk error', async () => {
+  for (const status of [404, 403, 200]) {
+    const recovery = new WbRequestRecovery({ request: async () => ({ status, data: null }) })
+    const request = recovery.json('https://basket-01.wbcontent.net/card.json', signal(), data => Boolean(data?.nm_id))
+    if (status === 404) assert.equal(await request, undefined)
+    else await assert.rejects(request, /商品卡片响应无效/)
+    recovery.destroy()
+  }
 })
 
-test('WB refresh captures the SDK token response, preserves login cookies and restores fetch', async () => {
-  const written: string[] = []
-  const fetch = async () => ({
-    clone: () => ({ json: async () => ({ secureToken: 'test-token' }) }),
-  })
-  const window: any = { fetch }
-  window.ANTI_SDK_WB_1593654467 = {
-    createToken: async () => {
-      await window.fetch('https://www.wildberries.ru/__internal/antibot/api/v1/create-token')
-    },
+test('WB network and 408/5xx errors retain bounded retries without session refresh', async () => {
+  for (const status of [0, 408, 503]) {
+    let attempts = 0
+    const recovery = new WbRequestRecovery({ request: async () => {
+      attempts++
+      if (!status) throw new Error('net::ERR_QUIC_PROTOCOL_ERROR')
+      return { status, data: null }
+    } }, { request: 100, retry: 0 })
+    await assert.rejects(recovery.json('https://www.wildberries.ru/a', signal(), () => false),
+      status ? new RegExp(`HTTP ${status}`) : /ERR_QUIC_PROTOCOL_ERROR/)
+    assert.equal(attempts, 3)
+    recovery.destroy()
   }
-  const document = {
-    set cookie(value: string) {
-      written.push(value)
-    },
-  }
-  const result = await runInNewContext(`(async () => { ${WB_REFRESH_SCRIPT} })()`, {
-    window,
-    document,
-    controller: new AbortController(),
-    location: { href: 'https://www.wildberries.ru/', origin: 'https://www.wildberries.ru' },
-    URL,
-    setTimeout,
-    clearTimeout,
-  })
-  assert.equal(result, true)
-  assert.equal(window.fetch, fetch)
-  assert.ok(written.every((cookie) => cookie.startsWith('x_wbaas_token=')))
-  assert.ok(written.some((cookie) => cookie.startsWith('x_wbaas_token=test-token')))
 })
 
-test('cancelling SDK refresh immediately restores fetch even if the SDK never returns', async () => {
+test('WB shutdown aborts active requests and cancelled tasks retain their original cancellation reason', async () => {
   const entered = Promise.withResolvers<void>()
-  const fetch = async () => ({})
-  const window: any = {
-    fetch,
-    ANTI_SDK_WB_1593654467: {
-      createToken: () => {
-        entered.resolve()
-        return new Promise(() => {})
-      },
-    },
-  }
-  const controller = new AbortController()
-  void runInNewContext(`(async () => { ${WB_REFRESH_SCRIPT} })()`, {
-    window,
-    document: { cookie: '' },
-    controller,
-    location: { href: 'https://www.wildberries.ru/', origin: 'https://www.wildberries.ru' },
-    URL,
-    setTimeout,
-    clearTimeout,
-  })
+  let active: AbortSignal | undefined
+  const recovery = new WbRequestRecovery({ request: async (_url, signal) => {
+    active = signal
+    entered.resolve()
+    await new Promise(() => {})
+    return { status: 200, data: {} }
+  } }, { request: 1000, retry: 0 })
+  const pending = recovery.json('https://www.wildberries.ru/a', signal(), () => true)
+  const stopped = assert.rejects(pending)
   await entered.promise
-  assert.notEqual(window.fetch, fetch)
-  controller.abort()
-  assert.equal(window.fetch, fetch)
+  recovery.destroy()
+  await stopped
+  assert.equal(active!.aborted, true)
+  const controller = new AbortController()
+  controller.abort(new Error('cancel task'))
+  await assert.rejects(recovery.json('https://www.wildberries.ru/a', controller.signal, () => true), /cancel task/)
 })

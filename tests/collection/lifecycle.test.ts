@@ -167,6 +167,39 @@ test('OZON profit-range selection checks actual profit after detail enrichment, 
   }
 })
 
+test('running status reads only the task server time after sync and pushes an isolated row update', async () => {
+  for (const failure of ['none', 'status', 'time']) {
+    const f = fixture({ lastRunningTime: 'old-time' })
+    const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    const messages: any[] = [], requests: string[] = []
+    ;(f.collection as any).mainWindow = { isDestroyed: () => false,
+      webContents: { send: (channel: string, data: any) => messages.push({ channel, data }) } }
+    f.deps.request = async config => {
+      requests.push(String(config.url))
+      if (config.url?.endsWith('getTaskById')) {
+        assert.deepEqual(config.data, { taskId: 'task-1' })
+        if (failure === 'time') throw new Error('time read failed')
+        return { data: { lastRunningTime: '2026-12-21 16:50:00' } }
+      }
+      entered.resolve()
+      await release.promise
+      if (failure === 'status') throw new Error('status sync failed')
+      return { code: 0 }
+    }
+    ;(f.collection as any).setStatus('running')
+    await entered.promise
+    assert.equal(requests.length, 1)
+    release.resolve()
+    await f.collection.updateStatus('running')
+    const updates = messages.filter(item => item.channel === 'task-execution-time-update')
+    assert.equal(updates.length, failure === 'none' ? 1 : 0)
+    assert.deepEqual(requests, failure === 'status' ? ['/api/auto/autoTask/updateStatus']
+      : ['/api/auto/autoTask/updateStatus', '/api/auto/autoTask/getTaskById'])
+    if (updates.length) assert.equal(updates[0].data.lastRunningTime, '2026-12-21 16:50:00')
+    assert.equal(f.collection.getTaskInfo().lastRunningTime, 'old-time')
+  }
+})
+
 test('WB listing SKU profit gates saving the whole SPU without filtering its sibling SKUs', async () => {
   const cases = [
     { current: 10, root: 99, expected: 1 },

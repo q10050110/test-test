@@ -1024,6 +1024,7 @@ export class Collection {
     await this.statusSync
   }
   private setStatus(status: TaskStatus) {
+    const runningWindow = status === 'running' ? this.mainWindow : null
     this.task.taskStatus = status
     this.outputLog(`任务状态：${status}`)
     this.statusSync = this.statusSync.then(async () => {
@@ -1040,6 +1041,24 @@ export class Collection {
           this.deps.timing?.status ?? 5000,
           '同步任务状态',
         )
+        // 只读取本次启动的服务端时间，单独推送当前行，不刷新任务列表或写入快照。
+        if (runningWindow && !runningWindow.isDestroyed()) {
+          try {
+            const { data } = await scope.run(
+              signal => this.deps.request({
+                url: '/api/auto/autoTask/getTaskById', method: 'post',
+                data: { taskId: this.task._id }, signal
+              }),
+              this.deps.timing?.status ?? 5000, '获取任务执行时间',
+            )
+            if (data?.lastRunningTime != null && !runningWindow.isDestroyed())
+              runningWindow.webContents.send('task-execution-time-update', {
+                taskId: this.task._id, platform: taskPlatform(this.task), lastRunningTime: data.lastRunningTime,
+              })
+          } catch (error) {
+            this.deps.log.warn('获取任务执行时间失败:', error)
+          }
+        }
       } catch (error) {
         this.deps.log.warn('任务状态同步失败:', error)
       } finally {

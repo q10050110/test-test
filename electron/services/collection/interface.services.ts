@@ -45,6 +45,13 @@ export const getLogisticsList = async (platform: CollectionPlatform = 'OZON') =>
 /**
  * 获取列表
  */
+const wbWarehouses = (warehouse: any) => (Array.isArray(warehouse) ? warehouse : [])
+  .map((item: any) => ({ ...item,
+    warehouse_id: [item.warehouse_id, item.id, item.warehouseId]
+      .find(value => value != null && String(value).trim() !== ''),
+  }))
+  .filter((item: any) => item.warehouse_id != null)
+
 export const getShopList = async (platform: CollectionPlatform = 'OZON') => {
   try {
     const user = operationStore.get('user')
@@ -58,10 +65,26 @@ export const getShopList = async (platform: CollectionPlatform = 'OZON') => {
     })
     const rows = platform === 'WB' ? res.data?.list : res.data
     if (!Array.isArray(rows)) throw new Error('店铺列表数据格式异常')
+    // 管理列表可能仅返回仓库名称；从上架使用的店铺接口补齐真实仓库 ID。
+    // 不用名称或下标伪造 ID，也不把 undefined 渲染成“默认选中的第一个仓库”。
+    let listingShops: any[] = []
+    if (platform === 'WB' && rows.some((item: any) =>
+      (!item.platform || item.platform === 'WB') &&
+      (!item.account_id || item.account_id === user._id) &&
+      Array.isArray(item.warehouse) && item.warehouse.length && !wbWarehouses(item.warehouse).length)) {
+      const listing = await request({ url: '/api/other/shop/getShopList', method: 'post', data: { platform: 'WB' } })
+      if (!Array.isArray(listing.data)) throw new Error('上架店铺仓库数据格式异常')
+      listingShops = listing.data.filter((item: any) => (!item.platform || item.platform === 'WB') &&
+        (!item.account_id || item.account_id === user._id))
+    }
     const data = platform === 'WB'
       ? rows.filter((item: any) => (!item.platform || item.platform === platform) &&
         (!item.account_id || item.account_id === user._id))
-        .map((item: any) => ({ ...item, platform }))
+        .map((item: any) => ({
+          ...item, platform,
+          warehouse: wbWarehouses(item.warehouse).length ? wbWarehouses(item.warehouse)
+            : wbWarehouses(listingShops.find(shop => String(shop.client_id) === String(item.client_id))?.warehouse),
+        }))
       : rows.filter((item: any) => item.platform === platform && item.account_id === user._id)
     shopList = [...shopList.filter((item: any) => item.platform !== platform), ...data]
     return {
