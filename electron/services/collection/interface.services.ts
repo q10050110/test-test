@@ -46,7 +46,8 @@ export const getLogisticsList = async (platform: CollectionPlatform = 'OZON') =>
  * 获取列表
  */
 const wbWarehouses = (warehouse: any) => (Array.isArray(warehouse) ? warehouse : [])
-  .map((item: any) => ({ ...item,
+  .map((item: any) => ({
+    ...item,
     warehouse_id: [item.warehouse_id, item.id, item.warehouseId]
       .find(value => value != null && String(value).trim() !== ''),
   }))
@@ -79,7 +80,7 @@ export const getShopList = async (platform: CollectionPlatform = 'OZON') => {
     }
     const data = platform === 'WB'
       ? rows.filter((item: any) => (!item.platform || item.platform === platform) &&
-        (!item.account_id || item.account_id === user._id))
+        (!item.account_id || item.account_id === user._id) && item.status === 1)
         .map((item: any) => ({
           ...item, platform,
           warehouse: wbWarehouses(item.warehouse).length ? wbWarehouses(item.warehouse)
